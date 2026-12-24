@@ -8,7 +8,7 @@
 #     --ocomenu /path/to/Ocomenu.app \
 #     --mukong /path/to/MuKong.app
 #
-# 未传入的模块会依次尝试 $MODULES_DIR 与 /Applications 下的同名应用。
+# 未传入的模块会依次尝试 $MODULES_DIR、~/Library/Application Support/OmniFive/Modules 与 /Applications 下的同名应用。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -40,6 +40,8 @@ resolve_module() {
   local name="$1" override="$2"
   if [[ -n "$override" ]]; then echo "$override"; return; fi
   if [[ -n "$MODULES_DIR" && -d "$MODULES_DIR/$name.app" ]]; then echo "$MODULES_DIR/$name.app"; return; fi
+  local installed="$HOME/Library/Application Support/OmniFive/Modules/$name.app"
+  if [[ -d "$installed" ]]; then echo "$installed"; return; fi
   if [[ -d "/Applications/$name.app" ]]; then echo "/Applications/$name.app"; return; fi
   echo ""
 }
