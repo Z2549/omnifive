@@ -34,10 +34,10 @@ OmniFive.app（~2 MB，仅宿主）
 几个关键设计：
 
 - **模块不内嵌在宿主包内**：如果把模块 `.app` 塞进宿主 `Contents/Resources` 再 `posix_spawn`，macOS TCC 会把子进程的 responsible process 归到宿主，导致模块原有的隐私权限失效、缺失用途描述时直接崩溃。现在模块独立存放在 Application Support，由 `NSWorkspace`（LaunchServices）按需启动，保留各自 bundle id、签名与隐私授权。
-- **彻底关闭**：每个模块记录启动返回的 PID，并监听其退出。停止时按模块包路径（`proc_pidpath` 前缀 + 进程参数匹配）终止主进程、Electron Helper 以及 `/usr/bin/perl .../mediaremote-adapter.pl` 这类解释器辅助进程，再兜底清理，确保没有残留进程和内存。
+- **彻底关闭**：每个模块记录启动返回的 PID，并监听其退出。停止时按模块包路径（`proc_pidpath` 前缀 + 进程参数匹配）终止主进程、Electron Helper 以及 `/usr/bin/perl .../mediaremote-adapter.pl` 这类解释器辅助进程，同时按 Bundle ID 一并结束本机其他副本（旧的 `/Applications`、构建目录等）里的同款应用，再兜底清理，确保没有残留进程和内存。
 - **启停竞态保护**：每次 start / stop / restart / 全部关闭都会递增 `stopEpoch`，上一轮延后清理任务在发现 epoch 已变化时自动放弃，避免「刚关又立刻开」被误杀；停止过程中重新打开会在清理完成后自动重启。
 - **内嵌热键零成本**：TerminalHotKey 不再作为独立 app 常驻，关闭模块即 `UnregisterEventHotKey`，不留监听或定时器。
-- **孤儿进程自愈**：宿主被强制结束（如 `kill -9`）时模块可能来不及收到退出通知；下次启动 OmniFive 时会先按模块路径清理遗留进程，再按配置拉起，不会出现重复实例。
+- **孤儿进程自愈**：宿主被强制结束（如 `kill -9`）时模块可能来不及收到退出通知；下次启动 OmniFive 时会先按模块路径与 Bundle ID 清理遗留进程（包括此前从旧路径启动的副本），再按配置拉起，不会出现重复实例。
 - **不泄漏权限提示**：宿主 `Info.plist` 合并了五个模块的全部 `*UsageDescription`（蓝牙、Apple Music、音频采集、摄像头、麦克风、屏幕录制、下载目录等）。
 - **迁移旧版**：安装脚本会退出旧的五个独立应用并移除它们的登录项；旧 `.app` 本体保留，确认无误后可自行删除。OmniFive 首次启动通过 `SMAppService` 注册自身为登录项（可在控制中心底部开关）。
 

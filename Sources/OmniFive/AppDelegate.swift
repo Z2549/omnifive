@@ -40,8 +40,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         LegacyMigration.terminateRunningLegacyApps { [weak self] in
             guard let self else { return }
             for module in self.manager.modules {
-                if let path = module.bundleURL?.path {
-                    ProcessLauncher.terminateProcesses(underBundlePath: path, gracePeriod: 0.4)
+                if let bundleURL = module.bundleURL {
+                    ProcessLauncher.terminateProcesses(forBundleURL: bundleURL, gracePeriod: 0.4)
                 }
             }
             self.manager.startEnabledModules()

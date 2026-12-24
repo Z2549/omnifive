@@ -95,6 +95,54 @@ enum ProcessLauncher {
         return result
     }
 
+    /// 找出属于指定模块 .app 的全部进程：
+    /// 既包括当前安装路径下的进程（含 Electron Helper、解释器脚本），
+    /// 也包括本机其他副本（旧 `/Applications`、构建目录等）中同一 Bundle ID 的实例，
+    /// 避免“关掉后另一份副本仍在拦截右键菜单”之类的残留。
+    static func processes(forBundleURL bundleURL: URL) -> [pid_t] {
+        var result = Set(processes(underBundlePath: bundleURL.path))
+        if let bundleID = bundleIdentifier(of: bundleURL) {
+            let myPID = getpid()
+            for app in NSRunningApplication.runningApplications(withBundleIdentifier: bundleID) {
+                let pid = app.processIdentifier
+                if pid > 0, pid != myPID { result.insert(pid) }
+            }
+        }
+        return Array(result)
+    }
+
+    /// 结束某模块的全部进程（包括同 Bundle ID 的其他副本）。
+    static func terminateProcesses(forBundleURL bundleURL: URL, gracePeriod: TimeInterval = 1.5) {
+        let initial = processes(forBundleURL: bundleURL)
+        guard !initial.isEmpty else { return }
+        for pid in initial { kill(pid, SIGTERM) }
+        let deadline = Date().addingTimeInterval(gracePeriod)
+        while Date() < deadline {
+            if processes(forBundleURL: bundleURL).isEmpty { return }
+            usleep(50_000)
+        }
+        for pid in processes(forBundleURL: bundleURL) { kill(pid, SIGKILL) }
+        usleep(80_000)
+        for pid in processes(forBundleURL: bundleURL) { kill(pid, SIGKILL) }
+    }
+
+    /// 发送 SIGTERM 给某模块全部进程（不等待）。
+    static func sendTerminate(forBundleURL bundleURL: URL) {
+        for pid in processes(forBundleURL: bundleURL) {
+            kill(pid, SIGTERM)
+        }
+    }
+
+    /// 汇总某模块全部进程（含同 Bundle ID 的其他副本）的内存与数量。
+    static func processStats(forBundleURL bundleURL: URL) -> (bytes: UInt64, count: Int) {
+        let pids = processes(forBundleURL: bundleURL)
+        var total: UInt64 = 0
+        for pid in pids {
+            total += SystemMetrics.footprintBytes(of: pid)
+        }
+        return (total, pids.count)
+    }
+
     /// 汇总某模块全部进程的内存（phys_footprint）与数量。
     static func processStats(underBundlePath bundlePath: String) -> (bytes: UInt64, count: Int) {
         let pids = processes(underBundlePath: bundlePath)

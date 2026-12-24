@@ -51,7 +51,7 @@ enum SelfTest {
                 }
                 print("   OK builtin hotkey registered, extra process=0, extra memory=0, elapsed=\(elapsed)")
             } else {
-                let stats = ProcessLauncher.processStats(underBundlePath: module.bundleURL?.path ?? "")
+                let stats = module.bundleURL.map { ProcessLauncher.processStats(forBundleURL: $0) } ?? (0, 0)
                 print("   OK pid=\(module.pid) members=\(stats.count) footprint=\(format(stats.bytes)) elapsed=\(elapsed)")
                 if stats.count < 1 { failures.append("\(module.id) 进程数为 0") }
                 if stats.bytes == 0 { failures.append("\(module.id) 内存读取为 0") }
@@ -78,8 +78,9 @@ enum SelfTest {
                 continue
             }
 
-            let leftovers = ProcessLauncher.processes(underBundlePath: bundlePath)
-            let statsAfter = ProcessLauncher.processStats(underBundlePath: bundlePath)
+            let bundleURL = module.bundleURL ?? URL(fileURLWithPath: bundlePath)
+            let leftovers = ProcessLauncher.processes(forBundleURL: bundleURL)
+            let statsAfter = ProcessLauncher.processStats(forBundleURL: bundleURL)
             print("   state=\(module.stateText) leftovers=\(leftovers.count) footprintAfter=\(format(statsAfter.bytes))")
             if !leftovers.isEmpty {
                 failures.append("\(module.id) 关闭后仍有残留进程: \(leftovers)")

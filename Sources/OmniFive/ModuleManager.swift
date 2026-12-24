@@ -211,11 +211,14 @@ final class ModuleManager: ObservableObject {
             return
         }
 
-        // 若模块已在运行（例如用户从访达手动打开过），直接接管该实例。
+        // 若当前安装的模块已在运行（例如用户从访达手动打开过），直接接管该实例。
         if let existing = ProcessLauncher.runningInstance(at: bundleURL) {
             attach(module, pid: existing.processIdentifier)
             return
         }
+
+        // 清掉同 Bundle ID 的其他副本（旧 /Applications、构建目录等），保证只运行受管的那一份。
+        ProcessLauncher.terminateProcesses(forBundleURL: bundleURL, gracePeriod: 0.6)
 
         module.state = .starting
         ProcessLauncher.launchApplication(at: bundleURL) { [weak self, weak module] result in
@@ -251,7 +254,7 @@ final class ModuleManager: ObservableObject {
             return
         }
 
-        guard let bundlePath = module.bundleURL?.path else {
+        guard let bundlePath = module.bundleURL?.path, let bundleURL = module.bundleURL else {
             module.state = .stopped
             return
         }
@@ -260,7 +263,7 @@ final class ModuleManager: ObservableObject {
         let epoch = module.stopEpoch
         module.state = .stopping
         DispatchQueue.global(qos: .userInitiated).async { [weak self, weak module] in
-            ProcessLauncher.terminateProcesses(underBundlePath: bundlePath, gracePeriod: 1.5)
+            ProcessLauncher.terminateProcesses(forBundleURL: bundleURL, gracePeriod: 1.5)
             DispatchQueue.main.async {
                 guard let self, let module else { return }
                 if module.stopEpoch == epoch, module.state.isStopping {
@@ -292,8 +295,9 @@ final class ModuleManager: ObservableObject {
                 guard let self, let module else { return }
                 guard module.stopEpoch == epoch, !module.enabled else { return }
                 _ = self
+                let bundleURL = URL(fileURLWithPath: bundlePath)
                 DispatchQueue.global(qos: .utility).async {
-                    ProcessLauncher.terminateProcesses(underBundlePath: bundlePath)
+                    ProcessLauncher.terminateProcesses(forBundleURL: bundleURL)
                 }
             }
         }
@@ -311,8 +315,8 @@ final class ModuleManager: ObservableObject {
         }
         module.exitSource?.cancel()
         module.exitSource = nil
-        if let bundlePath = module.bundleURL?.path {
-            ProcessLauncher.terminateProcesses(underBundlePath: bundlePath, gracePeriod: 1.0)
+        if let bundleURL = module.bundleURL {
+            ProcessLauncher.terminateProcesses(forBundleURL: bundleURL, gracePeriod: 1.0)
         }
         module.pid = 0
         module.memoryBytes = 0
@@ -339,40 +343,40 @@ final class ModuleManager: ObservableObject {
     /// 退出宿主前清理全部子进程（不修改持久化的开关配置，下次启动按原配置恢复）。
     func terminateAllProcesses() {
         TerminalHotkeyController.shared.disable()
-        var bundlePaths: [String] = []
+        var bundleURLs: [URL] = []
         for module in modules {
             module.stopEpoch += 1
             module.stopRequested = true
             module.exitSource?.cancel()
             module.exitSource = nil
-            if let path = module.bundleURL?.path {
-                bundlePaths.append(path)
+            if let url = module.bundleURL {
+                bundleURLs.append(url)
             }
         }
-        for path in bundlePaths {
-            ProcessLauncher.sendTerminate(underBundlePath: path)
+        for url in bundleURLs {
+            ProcessLauncher.sendTerminate(forBundleURL: url)
         }
         let deadline = Date().addingTimeInterval(1.5)
         while Date() < deadline {
-            let anyAlive = bundlePaths.contains { !ProcessLauncher.processes(underBundlePath: $0).isEmpty }
+            let anyAlive = bundleURLs.contains { !ProcessLauncher.processes(forBundleURL: $0).isEmpty }
             if !anyAlive { break }
             usleep(40_000)
         }
-        for path in bundlePaths {
-            for pid in ProcessLauncher.processes(underBundlePath: path) {
+        for url in bundleURLs {
+            for pid in ProcessLauncher.processes(forBundleURL: url) {
                 kill(pid, SIGKILL)
             }
         }
         usleep(80_000)
-        for path in bundlePaths {
-            ProcessLauncher.terminateProcesses(underBundlePath: path, gracePeriod: 0.2)
+        for url in bundleURLs {
+            ProcessLauncher.terminateProcesses(forBundleURL: url, gracePeriod: 0.2)
         }
     }
 
     func refreshStats() {
         for module in modules where module.state.isRunning && !module.isBuiltIn {
-            guard let bundlePath = module.bundleURL?.path else { continue }
-            let stats = ProcessLauncher.processStats(underBundlePath: bundlePath)
+            guard let bundleURL = module.bundleURL else { continue }
+            let stats = ProcessLauncher.processStats(forBundleURL: bundleURL)
             module.memoryBytes = stats.bytes
             module.processCount = stats.count
         }
@@ -383,10 +387,14 @@ final class ModuleManager: ObservableObject {
         module.exitSource = nil
         module.pid = pid
         module.state = .running
-        let bundlePath = module.bundleURL?.path ?? ""
-        let stats = ProcessLauncher.processStats(underBundlePath: bundlePath)
-        module.memoryBytes = stats.bytes
-        module.processCount = max(stats.count, 1)
+        if let bundleURL = module.bundleURL {
+            let stats = ProcessLauncher.processStats(forBundleURL: bundleURL)
+            module.memoryBytes = stats.bytes
+            module.processCount = max(stats.count, 1)
+        } else {
+            module.memoryBytes = 0
+            module.processCount = 1
+        }
 
         let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
         source.setEventHandler { [weak self, weak module] in
