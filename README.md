@@ -91,7 +91,7 @@ ThirdParty/Atoll/         Atoll 修改说明、补丁、许可证、对应源码
 
 ## 构建与安装
 
-要求：macOS 14+，Xcode / Swift 5.9+。模块需先各自构建好（或直接从 Releases 下载完整包）：
+要求：macOS 14+，Xcode / Swift 5.9+。本仓库提供宿主源码与修改版 Atoll 的完整对应源码，不托管其余模块的预编译二进制；请先按下方说明分别取得 / 构建四个模块：
 
 - **Atoll**（GPLv3 修改版）：`ThirdParty/Atoll/Atoll-minimal-music-zh.tar.gz` 是完整源码（基准 `Ebullioscopic/Atoll` 3.1.0），用 Xcode 打开 `DynamicIsland.xcodeproj`，选择 `DynamicIsland` scheme、Release 配置构建得到 `Atoll.app`。也可以把 `Atoll-简约音乐版.patch` 打到上游同版本源码上。
 - **AltSwitch**：<https://github.com/Z2549/AltSwitch>，Swift Package，构建得到 `AltSwitch.app`。
