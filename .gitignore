@@ -1,0 +1,7 @@
+.build/
+build/
+*.zip
+default.profraw
+.DS_Store
+xcuserdata/
+*.xcuserstate

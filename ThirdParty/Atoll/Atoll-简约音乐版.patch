@@ -1,0 +1,7314 @@
+diff --git a/DynamicIsland.xcodeproj/project.pbxproj b/DynamicIsland.xcodeproj/project.pbxproj
+index 810e44d..5aeb732 100644
+--- a/DynamicIsland.xcodeproj/project.pbxproj
++++ b/DynamicIsland.xcodeproj/project.pbxproj
+@@ -502,6 +502,7 @@
+ 			knownRegions = (
+ 				en,
+ 				tr,
++				zh-Hans,
+ 				Base,
+ 				hi,
+ 				ta,
+diff --git a/DynamicIsland/ContentView.swift b/DynamicIsland/ContentView.swift
+index 57a3326..4a158c0 100644
+--- a/DynamicIsland/ContentView.swift
++++ b/DynamicIsland/ContentView.swift
+@@ -83,8 +83,6 @@ struct ContentView: View {
+     @Default(.showNetworkGraph) var showNetworkGraph
+     @Default(.showDiskGraph) var showDiskGraph
+     @Default(.enableReminderLiveActivity) var enableReminderLiveActivity
+-    @Default(.enableTimerFeature) var enableTimerFeature
+-    @Default(.timerDisplayMode) var timerDisplayMode
+     @Default(.enableHorizontalMusicGestures) var enableHorizontalMusicGestures
+     @Default(.reminderPresentationStyle) var reminderPresentationStyle
+     @Default(.timerShowsCountdown) var timerShowsCountdown
+@@ -435,7 +433,7 @@ struct ContentView: View {
+     /// when hovered" it stays hidden until hover opens it, so the small notch is
+     /// never shown first (#577).
+     private var isRevealedByHover: Bool {
+-        isHovering && !(openFullNotchFromHidden && Defaults[.openNotchOnHover])
++        isHovering && canOpenOnHover && !(openFullNotchFromHidden && Defaults[.openNotchOnHover])
+     }
+ 
+     /// Whether the fallback top-edge hover detector should run.
+@@ -444,6 +442,12 @@ struct ContentView: View {
+     private var shouldUseHiddenEdgeHoverPolling: Bool {
+         shouldHideUntilHover && !lockScreenManager.isLocked
+     }
++
++    /// Hovering may only pop the notch open while music is actually playing.
++    /// With no music playing the closed notch ignores the pointer entirely.
++    private var canOpenOnHover: Bool {
++        musicManager.isPlaying
++    }
+     
+     /// Whether the LocalSend live activity should be shown
+     private var localSendLiveActivityActive: Bool {
+@@ -833,7 +837,7 @@ struct ContentView: View {
+                 // When sneak peek finishes, check if user is still hovering and open notch if needed
+                 if !sneakPeekShowing {
+                     runAfter(0.2) {
+-                        if isHovering && vm.notchState == .closed && !coordinator.isHoverOpenSuppressed {
++                        if isHovering && vm.notchState == .closed && canOpenOnHover && !coordinator.isHoverOpenSuppressed {
+                             openNotch()
+                         }
+                     }
+@@ -1012,6 +1016,10 @@ struct ContentView: View {
+             }
+             .onChange(of: musicManager.isPlaying) { _, isPlaying in
+                 handleMusicControlPlaybackChange(isPlaying: isPlaying)
++                if !isPlaying, vm.notchState == .closed, isHovering {
++                    hoverTask?.cancel()
++                    finishHoverExit()
++                }
+             }
+             .onChange(of: musicManager.isPlayerIdle) { _, isIdle in
+                 handleMusicControlIdleChange(isIdle: isIdle)
+@@ -2427,7 +2435,7 @@ struct ContentView: View {
+     }
+ 
+     private func startHoverClickMonitor() {
+-        guard Defaults[.openNotchOnHover] else { return }
++        guard Defaults[.openNotchOnHover], canOpenOnHover else { return }
+         guard !isConnectivityHUDVisible else { return }
+         guard !recordingLiveActivityVisibleOnClosedNotch else { return }
+         guard hoverClickMonitor == nil else { return }
+@@ -2440,7 +2448,7 @@ struct ContentView: View {
+                 guard !self.isConnectivityHUDVisible else { return }
+                 guard !self.recordingOpenGestureLocked else { return }
+                 guard !self.coordinator.isHoverOpenSuppressed else { return }
+-                guard self.isHovering else { return }
++                guard self.isHovering, self.canOpenOnHover else { return }
+                 guard !self.handleClosedMusicWaveformTapIfNeeded() else { return }
+                 if Defaults[.enableHaptics] {
+                     self.triggerHapticIfAllowed()
+@@ -2528,6 +2536,15 @@ struct ContentView: View {
+             return
+         }
+ 
++        // Only music playback may pop the notch open on hover. While nothing is
++        // playing, the closed notch ignores the pointer completely; once open,
++        // hovering still keeps the notch from auto-closing.
++        if hovering, vm.notchState == .closed, !canOpenOnHover {
++            hoverTask?.cancel()
++            stopHoverClickMonitor()
++            return
++        }
++
+         hoverTask?.cancel()
+ 
+         if hovering {
+@@ -2554,13 +2571,12 @@ struct ContentView: View {
+                 triggerHapticIfAllowed()
+             }
+ 
+-            let shouldFocusTimerTab = enableTimerFeature && timerDisplayMode == .tab && timerManager.isTimerActive && !enableMinimalisticUI
+-
+             guard vm.notchState == .closed,
+                 !isSneakPeekVisibleOnCurrentScreen,
+                 !isConnectivityHUDVisible,
+                 !recordingLiveActivityVisibleOnClosedNotch,
+-                (Defaults[.openNotchOnHover] || shouldFocusTimerTab) else { return }
++                Defaults[.openNotchOnHover],
++                canOpenOnHover else { return }
+ 
+             hoverTask = Task {
+                 try? await Task.sleep(for: .seconds(Defaults[.minimumHoverDuration]))
+@@ -2569,13 +2585,14 @@ struct ContentView: View {
+                 await MainActor.run {
+                     guard self.vm.notchState == .closed,
+                           self.isHovering,
++                          self.canOpenOnHover,
+                           !self.recordingManager.isRecording,
+                           !self.recordingLiveActivityVisibleOnClosedNotch,
+                           !self.isSneakPeekVisibleOnCurrentScreen,
+                           !self.isConnectivityHUDVisible,
+                           !self.coordinator.isHoverOpenSuppressed else { return }
+ 
+-                    self.openNotch(target: shouldFocusTimerTab ? .timer : nil)
++                    self.openNotch()
+                 }
+             }
+         } else {
+diff --git a/DynamicIsland/Localizable.xcstrings b/DynamicIsland/Localizable.xcstrings
+index 3675a19..7ff88f2 100644
+--- a/DynamicIsland/Localizable.xcstrings
++++ b/DynamicIsland/Localizable.xcstrings
+@@ -30,10 +30,46 @@
+         }
+       }
+     },
+-    "Copies the item" : {},
+-    "Open at pointer" : {},
+-    "Panel mode shows clipboard in a floating window at the mouse pointer, which closes when you click elsewhere." : {},
+-    "Pin" : {},
++    "Copies the item" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "复制该项目"
++          }
++        }
++      }
++    },
++    "Open at pointer" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "在指针位置打开"
++          }
++        }
++      }
++    },
++    "Panel mode shows clipboard in a floating window at the mouse pointer, which closes when you click elsewhere." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "面板模式会在鼠标指针处显示一个浮动剪贴板窗口，点击其他位置即可关闭。"
++          }
++        }
++      }
++    },
++    "Pin" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "固定"
++          }
++        }
++      }
++    },
+     "Power input: %.1f W" : {
+       "comment" : "Actual measured power; adapter capacity is not used as a substitute.",
+       "localizations" : {
+@@ -117,7 +153,16 @@
+         }
+       }
+     },
+-    "Unpin" : {},
++    "Unpin" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "取消固定"
++          }
++        }
++      }
++    },
+     "When an Atoll timer ends, it rings for the selected duration, then stays silent for the selected interval. This repeats until you stop the timer. Changes also apply to an active reminder." : {
+       "comment" : "Help text below the Atoll timer alert settings.",
+       "extractionState" : "manual",
+@@ -1591,8 +1636,26 @@
+         }
+       }
+     },
+-    "%@ isn't installed. Atoll uses its own history for now." : {},
+-    "%@ isn't running yet. Atoll opens it the first time you use the clipboard." : {},
++    "%@ isn't installed. Atoll uses its own history for now." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "未安装 %@。Atoll 暂时使用自己的剪贴板历史。"
++          }
++        }
++      }
++    },
++    "%@ isn't running yet. Atoll opens it the first time you use the clipboard." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "%@ 尚未运行。首次使用剪贴板时，Atoll 会将其打开。"
++          }
++        }
++      }
++    },
+     "%@ left" : {
+       "comment" : "A string indicating how much time there is left of an event.",
+       "extractionState" : "manual",
+@@ -2217,7 +2280,16 @@
+       },
+       "shouldTranslate" : false
+     },
+-    "%lld MB" : {},
++    "%lld MB" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "%lld MB"
++          }
++        }
++      }
++    },
+     "%lld animations" : {
+       "comment" : "A label displaying the number of custom animations available. The argument is the count of custom animations. | A label displaying the number of custom animations available. The argument is the count of custom animations. | merge:ko:alt='%lld 애니메이션'",
+       "isCommentAutoGenerated" : true,
+@@ -2291,6 +2363,12 @@
+             "state" : "translated",
+             "value" : "앱 %lld개"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "%lld 个应用"
++          }
+         }
+       }
+     },
+@@ -4063,6 +4141,12 @@
+             "state" : "translated",
+             "value" : "앱 1개"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "1 个应用"
++          }
+         }
+       }
+     },
+@@ -5774,6 +5858,12 @@
+             "state" : "translated",
+             "value" : "다운로드 진행률을 채워지는 막대나 노치 모서리의 원형 표시기로 보여 줍니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "随下载进度填充的条形，或刘海边角的环形指示。"
++          }
+         }
+       }
+     },
+@@ -6287,6 +6377,12 @@
+             "state" : "translated",
+             "value" : "API 키"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "API 密钥"
++          }
+         }
+       }
+     },
+@@ -6303,6 +6399,12 @@
+             "state" : "translated",
+             "value" : "API 키는 macOS 키체인에 저장됩니다. 잔액과 사용량은 New API 서버가 제공하는 할당량 단위로 표시됩니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "API 密钥保存在 macOS 钥匙串中。余额和用量以你的 New API 服务器所报告的配额单位显示。"
++          }
+         }
+       }
+     },
+@@ -6319,6 +6421,12 @@
+             "state" : "translated",
+             "value" : "API 토큰"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "API 令牌"
++          }
+         }
+       }
+     },
+@@ -6912,6 +7020,12 @@
+             "state" : "translated",
+             "value" : "원형 HUD에서 시스템 제어 키 입력을 처리하려면 손쉬운 사용 권한이 필요합니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "拦截系统控制以使用环形 HUD 需要辅助功能权限。"
++          }
+         }
+       }
+     },
+@@ -6922,6 +7036,12 @@
+             "state" : "translated",
+             "value" : "사용자 지정 OSD에서 시스템 제어 키 입력을 처리하려면 손쉬운 사용 권한이 필요합니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "拦截系统控制以使用自定义 OSD 需要辅助功能权限。"
++          }
+         }
+       }
+     },
+@@ -6932,6 +7052,12 @@
+             "state" : "translated",
+             "value" : "세로 HUD에서 시스템 제어 키 입력을 처리하려면 손쉬운 사용 권한이 필요합니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "拦截系统控制以使用垂直 HUD 需要辅助功能权限。"
++          }
+         }
+       }
+     },
+@@ -7054,6 +7180,12 @@
+             "state" : "translated",
+             "value" : "계정 이름"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "账户名称"
++          }
+         }
+       }
+     },
+@@ -7547,6 +7679,12 @@
+             "state" : "translated",
+             "value" : "실제 크기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "实际大小"
++          }
+         }
+       }
+     },
+@@ -7641,6 +7779,12 @@
+             "state" : "translated",
+             "value" : "전원 공급원과 배터리 잔량에 따라 자동으로 조절됩니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "根据电源和电池电量自动调整。"
++          }
+         }
+       }
+     },
+@@ -7895,6 +8039,12 @@
+             "state" : "translated",
+             "value" : "New API 계정 추가"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "添加新的 New API 账户"
++          }
+         }
+       }
+     },
+@@ -8385,6 +8535,12 @@
+             "state" : "translated",
+             "value" : "New API 계정을 추가하면 잔액과 사용량을 확인할 수 있습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "添加一个或多个 New API 账户，以监控它们的余额和用量。"
++          }
+         }
+       }
+     },
+@@ -8514,10 +8670,25 @@
+             "state" : "translated",
+             "value" : "폴더 접근 권한이 필요합니다"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "需要额外的文件夹访问权限"
++          }
++        }
++      }
++    },
++    "Adds a \"Convert To\" menu when you right-click a file on the shelf, offering only the formats that file can actually become. The file on disk is never modified or deleted." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "右键点击搁板上的文件时，添加「转换到」菜单，仅列出该文件实际可转换的格式。磁盘上的原文件不会被修改或删除。"
++          }
+         }
+       }
+     },
+-    "Adds a \"Convert To\" menu when you right-click a file on the shelf, offering only the formats that file can actually become. The file on disk is never modified or deleted." : {},
+     "Adds a Guake-style dropdown terminal tab. The terminal session persists across notch open/close cycles." : {
+       "localizations" : {
+         "fr" : {
+@@ -8628,7 +8799,16 @@
+         }
+       }
+     },
+-    "Adds buttons to the notch header. Cleaning modes are never restored after a restart." : {},
++    "Adds buttons to the notch header. Cleaning modes are never restored after a restart." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "在刘海标题栏中添加按钮。清洁模式在重启后不会恢复。"
++          }
++        }
++      }
++    },
+     "Adds the AirPlay/route picker button back to the customizable controls palette." : {
+       "extractionState" : "stale",
+       "localizations" : {
+@@ -8729,6 +8909,12 @@
+             "state" : "translated",
+             "value" : "다운로드 폴더에 있는 파일의 크기 변화를 바탕으로 속도를 계산해 진행률 옆에 표시합니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "在指示器旁显示当前速率，根据「下载」文件夹中文件的增长速度计算。"
++          }
+         }
+       }
+     },
+@@ -9446,6 +9632,12 @@
+             "state" : "translated",
+             "value" : "모든 응용 프로그램"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "所有应用程序"
++          }
+         }
+       }
+     },
+@@ -10254,6 +10446,12 @@
+             "state" : "translated",
+             "value" : "항상 이 앱으로 열기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "始终打开方式"
++          }
+         }
+       }
+     },
+@@ -10507,6 +10705,12 @@
+             "state" : "translated",
+             "value" : "음량 조절 막대 항상 표시"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "始终显示音量控制"
++          }
+         }
+       }
+     },
+@@ -10570,6 +10774,12 @@
+             "state" : "translated",
+             "value" : "Amazon Music은 스크립팅을 지원하지 않으며, 시스템 미디어 제어로는 곡을 즐겨찾기에 추가할 수 없습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Amazon Music 没有提供脚本字典，系统媒体接口也无法收藏歌曲。"
++          }
+         }
+       }
+     },
+@@ -10580,6 +10790,12 @@
+             "state" : "translated",
+             "value" : "Atoll을 업데이트하는 중 알 수 없는 오류가 발생했습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "更新 Atoll 时发生未知错误。"
++          }
+         }
+       }
+     },
+@@ -10590,6 +10806,12 @@
+             "state" : "translated",
+             "value" : "알 수 없는 오류가 발생했습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "发生未知错误。"
++          }
+         }
+       }
+     },
+@@ -10665,6 +10887,12 @@
+             "state" : "translated",
+             "value" : "애니메이션 세부 정보"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "动画详情"
++          }
+         }
+       }
+     },
+@@ -10742,6 +10970,12 @@
+             "state" : "translated",
+             "value" : "뛰어난 분석 능력을 갖춘 Anthropic의 Claude"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "具备强大分析能力的 Anthropic Claude"
++          }
+         }
+       }
+     },
+@@ -10804,6 +11038,12 @@
+             "state" : "translated",
+             "value" : "Antigravity 제공자"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Antigravity 提供商"
++          }
+         }
+       }
+     },
+@@ -10932,6 +11172,12 @@
+             "state" : "translated",
+             "value" : "앱별 음량"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "应用音量"
++          }
+         }
+       }
+     },
+@@ -11287,6 +11533,12 @@
+             "state" : "translated",
+             "value" : "음악 앱을 AppleScript로 제어합니다. 구독은 필요하지 않습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "通过 AppleScript 控制 Music.app，无需订阅。"
++          }
+         }
+       }
+     },
+@@ -11406,6 +11658,12 @@
+             "state" : "translated",
+             "value" : "AtollExtensionKit으로 만든 앱을 한곳에서 찾아볼 수 있습니다. 브라우저에서 열립니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "使用 AtollExtensionKit 构建的应用，集中显示在一处。将在浏览器中打开。"
++          }
+         }
+       }
+     },
+@@ -11755,7 +12013,16 @@
+         }
+       }
+     },
+-    "Atoll (built-in)" : {},
++    "Atoll (built-in)" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Atoll（内置）"
++          }
++        }
++      }
++    },
+     "Atoll Settings" : {
+       "localizations" : {
+         "fr" : {
+@@ -11769,6 +12036,12 @@
+             "state" : "translated",
+             "value" : "Atoll 설정"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Atoll 设置"
++          }
+         }
+       }
+     },
+@@ -11785,6 +12058,12 @@
+             "state" : "translated",
+             "value" : "Atoll 업데이트"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Atoll 更新"
++          }
+         }
+       }
+     },
+@@ -11900,8 +12179,26 @@
+         }
+       }
+     },
+-    "Atoll could not read that file." : {},
+-    "Atoll could not write the converted file." : {},
++    "Atoll could not read that file." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Atoll 无法读取该文件。"
++          }
++        }
++      }
++    },
++    "Atoll could not write the converted file." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Atoll 无法写入转换后的文件。"
++          }
++        }
++      }
++    },
+     "Atoll includes a mirror feature that lets you quickly check your appearance using your camera, right from the notch. Camera access is required only to show this live preview. You can turn the mirror feature on or off at any time in the app." : {
+       "localizations" : {
+         "fr" : {
+@@ -11960,7 +12257,16 @@
+         }
+       }
+     },
+-    "Atoll keeps its own clipboard history and shows it in the notch." : {},
++    "Atoll keeps its own clipboard history and shows it in the notch." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Atoll 会保留自己的剪贴板历史，并在刘海中显示。"
++          }
++        }
++      }
++    },
+     "Atoll keeps native volume key interception. External provider volume payloads are ignored while this is off." : {
+       "comment" : "A description of the behavior of Atoll's volume key interception when the external volume control listener is disabled.",
+       "isCommentAutoGenerated" : true,
+@@ -12087,6 +12393,12 @@
+             "state" : "translated",
+             "value" : "앱별 음량을 조절하려면 Atoll에 오디오 녹음 권한이 필요합니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "更改应用音量需要 Atoll 获得音频录制权限。"
++          }
+         }
+       }
+     },
+@@ -12513,6 +12825,12 @@
+             "state" : "translated",
+             "value" : "자동"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "自动"
++          }
+         }
+       }
+     },
+@@ -12529,6 +12847,12 @@
+             "state" : "translated",
+             "value" : "자동 (투명)"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "自动（透明）"
++          }
+         }
+       }
+     },
+@@ -12545,6 +12869,12 @@
+             "state" : "translated",
+             "value" : "앞뒤로 번갈아 재생"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "自动反转"
++          }
+         }
+       }
+     },
+@@ -13218,6 +13548,12 @@
+             "state" : "translated",
+             "value" : "배경 제거 실패"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "背景移除失败"
++          }
+         }
+       }
+     },
+@@ -13228,6 +13564,12 @@
+             "state" : "translated",
+             "value" : "배경색"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "背景颜色"
++          }
+         }
+       }
+     },
+@@ -13305,6 +13647,12 @@
+             "state" : "translated",
+             "value" : "균형"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "均衡"
++          }
+         }
+       }
+     },
+@@ -13420,6 +13768,12 @@
+             "state" : "translated",
+             "value" : "기본 URL"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "基础 URL"
++          }
+         }
+       }
+     },
+@@ -14533,6 +14887,12 @@
+             "state" : "translated",
+             "value" : "검은색"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "黑色"
++          }
+         }
+       }
+     },
+@@ -14549,6 +14909,12 @@
+             "state" : "translated",
+             "value" : "검은색 (투명)"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "黑色（透明）"
++          }
+         }
+       }
+     },
+@@ -14891,6 +15257,12 @@
+             "state" : "translated",
+             "value" : "굵은 글씨를 밝은 색으로 표시"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "加粗视为高亮"
++          }
+         }
+       }
+     },
+@@ -15200,6 +15572,12 @@
+             "state" : "translated",
+             "value" : "아래쪽 여백"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "底部内边距"
++          }
+         }
+       }
+     },
+@@ -15618,6 +15996,12 @@
+             "state" : "translated",
+             "value" : "마켓플레이스 둘러보기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "浏览扩展市场"
++          }
+         }
+       }
+     },
+@@ -18096,6 +18480,12 @@
+             "state" : "translated",
+             "value" : "응용 프로그램 선택"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "选择应用程序"
++          }
+         }
+       }
+     },
+@@ -18413,6 +18803,12 @@
+             "state" : "translated",
+             "value" : "‘%@’ 문서를 열 응용 프로그램을 선택하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "选择用于打开文稿「%@」的应用程序。"
++          }
+         }
+       }
+     },
+@@ -18559,6 +18955,12 @@
+             "state" : "translated",
+             "value" : "%@를 통해 공유할 파일을 선택하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "选择要通过 %@ 共享的文件"
++          }
+         }
+       }
+     },
+@@ -18925,6 +19327,12 @@
+             "state" : "translated",
+             "value" : "Cider"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Cider"
++          }
+         }
+       }
+     },
+@@ -18941,6 +19349,12 @@
+             "state" : "translated",
+             "value" : "Cider의 로컬 API를 사용하려면 아래에 앱 토큰을 입력하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Cider 自带的本地 API，需要在下方输入应用令牌。"
++          }
+         }
+       }
+     },
+@@ -19325,6 +19739,12 @@
+             "state" : "translated",
+             "value" : "Claude 제공자"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Claude 提供商"
++          }
+         }
+       }
+     },
+@@ -19335,6 +19755,12 @@
+             "state" : "translated",
+             "value" : "Clean keyboard"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "清洁键盘"
++          }
+         }
+       }
+     },
+@@ -19345,10 +19771,25 @@
+             "state" : "translated",
+             "value" : "Clean screen"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "清洁屏幕"
++          }
++        }
++      }
++    },
++    "Cleaning" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "清洁"
++          }
+         }
+       }
+     },
+-    "Cleaning" : {},
+     "Cleaning the keyboard blocks key presses and needs Accessibility permission. Click anywhere to finish; it also stops on its own after two minutes." : {
+       "localizations" : {
+         "en" : {
+@@ -19356,6 +19797,12 @@
+             "state" : "translated",
+             "value" : "Cleaning the keyboard blocks key presses and needs Accessibility permission. Click anywhere to finish; it also stops on its own after two minutes."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "清洁键盘会屏蔽按键，需要辅助功能权限。点击任意位置即可结束；两分钟后也会自动停止。"
++          }
+         }
+       }
+     },
+@@ -20086,6 +20533,12 @@
+             "state" : "translated",
+             "value" : "즐겨찾기 지우기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "清除收藏"
++          }
+         }
+       }
+     },
+@@ -20102,6 +20555,12 @@
+             "state" : "translated",
+             "value" : "기록 지우기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "清除历史"
++          }
+         }
+       }
+     },
+@@ -20290,6 +20749,12 @@
+             "state" : "translated",
+             "value" : "Click anywhere or press Esc to finish cleaning"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "点击任意位置或按 Esc 结束清洁"
++          }
+         }
+       }
+     },
+@@ -20629,7 +21094,16 @@
+         }
+       }
+     },
+-    "Clipboard Source" : {},
++    "Clipboard Source" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "剪贴板来源"
++          }
++        }
++      }
++    },
+     "Clipboard feature is disabled" : {
+       "localizations" : {
+         "fr" : {
+@@ -21057,6 +21531,12 @@
+             "state" : "translated",
+             "value" : "Codex 제공자"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Codex 提供商"
++          }
+         }
+       }
+     },
+@@ -22393,6 +22873,12 @@
+             "state" : "translated",
+             "value" : "압축:"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "压缩："
++          }
+         }
+       }
+     },
+@@ -22898,6 +23384,12 @@
+             "state" : "translated",
+             "value" : "Wi-Fi, 이더넷 또는 개인용 핫스팟에 연결하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "连接到 Wi-Fi、以太网或个人热点。"
++          }
+         }
+       }
+     },
+@@ -23719,6 +24211,12 @@
+             "state" : "translated",
+             "value" : "복사"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "复制"
++          }
+         }
+       }
+     },
+@@ -25192,6 +25690,12 @@
+             "state" : "translated",
+             "value" : "Cursor 제공자"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Cursor 提供商"
++          }
+         }
+       }
+     },
+@@ -25202,6 +25706,12 @@
+             "state" : "translated",
+             "value" : "커서 색상"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "光标颜色"
++          }
+         }
+       }
+     },
+@@ -26514,6 +27024,12 @@
+             "state" : "translated",
+             "value" : "사용자 설정…"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "自定义..."
++          }
+         }
+       }
+     },
+@@ -27006,6 +27522,12 @@
+             "state" : "translated",
+             "value" : "어두운 회색"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "深灰色"
++          }
+         }
+       }
+     },
+@@ -27538,6 +28060,12 @@
+             "state" : "translated",
+             "value" : "%@ 삭제"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "删除 %@"
++          }
+         }
+       }
+     },
+@@ -27730,6 +28258,12 @@
+             "state" : "translated",
+             "value" : "New API 계정 삭제"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "删除 New API 账户"
++          }
+         }
+       }
+     },
+@@ -27746,6 +28280,12 @@
+             "state" : "translated",
+             "value" : "New API 계정을 삭제할까요?"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "删除 New API 账户？"
++          }
+         }
+       }
+     },
+@@ -28491,6 +29031,12 @@
+             "state" : "translated",
+             "value" : "회전 각도와 투명도를 세부 조정하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "调整最后的细节。"
++          }
+         }
+       }
+     },
+@@ -28792,6 +29338,12 @@
+             "state" : "translated",
+             "value" : "사이드 패널에 가사를 표시하려면 '미니멀리즘 UI'를 비활성화하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "禁用简约界面后才能在侧边面板显示歌词。"
++          }
+         }
+       }
+     },
+@@ -28853,6 +29405,12 @@
+             "state" : "translated",
+             "value" : "사이드 가사를 사용하려면 '미니멀리즘 UI'를 비활성화하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "禁用简约界面后才能使用侧边歌词。"
++          }
+         }
+       }
+     },
+@@ -28870,6 +29428,12 @@
+             "state" : "translated",
+             "value" : "캘린더를 표시하려면 사이드 가사를 비활성화하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "关闭侧边歌词后才能显示日历。"
++          }
+         }
+       }
+     },
+@@ -28887,6 +29451,12 @@
+             "state" : "translated",
+             "value" : "캘린더를 사용하려면 사이드 가사를 비활성화하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "关闭侧边歌词后才能使用日历。"
++          }
+         }
+       }
+     },
+@@ -28904,6 +29474,12 @@
+             "state" : "translated",
+             "value" : "사이드 패널에 가사를 표시하려면 캘린더를 비활성화하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "关闭日历后才能显示侧边歌词。"
++          }
+         }
+       }
+     },
+@@ -28921,6 +29497,12 @@
+             "state" : "translated",
+             "value" : "사이드 가사를 사용하려면 캘린더를 비활성화하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "关闭日历后才能使用侧边歌词。"
++          }
+         }
+       }
+     },
+@@ -31820,6 +32402,12 @@
+             "state" : "translated",
+             "value" : "New API 계정 편집"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "编辑 New API 账户"
++          }
+         }
+       }
+     },
+@@ -31836,6 +32424,12 @@
+             "state" : "translated",
+             "value" : "New API 계정 편집"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "编辑 New API 账户"
++          }
+         }
+       }
+     },
+@@ -32675,6 +33269,12 @@
+             "state" : "translated",
+             "value" : "사용자 지정 OSD 활성화"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "启用自定义 OSD"
++          }
+         }
+       }
+     },
+@@ -32744,6 +33344,12 @@
+             "state" : "translated",
+             "value" : "사이드 패널에 가사를 표시하려면 다이나믹 아일랜드 미디어 제어기를 활성화하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "启用灵动岛媒体控制后才能在侧边面板显示歌词。"
++          }
+         }
+       }
+     },
+@@ -32805,6 +33411,12 @@
+             "state" : "translated",
+             "value" : "사이드 가사를 사용하려면 다이나믹 아일랜드 미디어 제어기를 활성화하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "启用灵动岛媒体控制后才能使用侧边歌词。"
++          }
+         }
+       }
+     },
+@@ -32860,7 +33472,16 @@
+         }
+       }
+     },
+-    "Enable File Conversion" : {},
++    "Enable File Conversion" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "启用文件转换"
++          }
++        }
++      }
++    },
+     "Enable Focus Detection" : {
+       "localizations" : {
+         "fr" : {
+@@ -32920,6 +33541,12 @@
+             "state" : "translated",
+             "value" : "서랍을 사용하려면 전체 디스크 접근 권한을 켜거나 문서 및 다운로드 폴더에 모두 접근할 수 있도록 허용하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "启用完全磁盘访问权限，或同时授予「文稿」和「下载」文件夹访问权限，才能使用搁板。"
++          }
+         }
+       }
+     },
+@@ -34965,6 +35592,12 @@
+             "state" : "translated",
+             "value" : "앱별 음량 조절 활성화"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "启用分应用音量"
++          }
+         }
+       }
+     },
+@@ -36050,6 +36683,12 @@
+             "state" : "translated",
+             "value" : "활성화:"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "启用："
++          }
+         }
+       }
+     },
+@@ -37101,12 +37740,45 @@
+             "state" : "translated",
+             "value" : "로그 및 충돌 보고서 내보내기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "导出日志与崩溃报告"
++          }
++        }
++      }
++    },
++    "Export Settings" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "导出设置"
++          }
++        }
++      }
++    },
++    "Export your settings to a file you can restore later or on another Mac. API keys, sign-ins, clipboard history and notes are not included." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "将设置导出为文件，之后可恢复或在另一台 Mac 上使用。不包含 API 密钥、登录信息、剪贴板历史和备忘录。"
++          }
++        }
++      }
++    },
++    "Export…" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "导出…"
++          }
+         }
+       }
+     },
+-    "Export Settings" : {},
+-    "Export your settings to a file you can restore later or on another Mac. API keys, sign-ins, clipboard history and notes are not included." : {},
+-    "Export…" : {},
+     "Extend hover area" : {
+       "localizations" : {
+         "fr" : {
+@@ -37571,6 +38243,12 @@
+             "state" : "translated",
+             "value" : "%1$@ 계정을 삭제하지 못했습니다. %2$@"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "删除 %@ 失败：%@"
++          }
+         }
+       }
+     },
+@@ -37705,6 +38383,12 @@
+             "state" : "translated",
+             "value" : "즐겨찾기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "收藏"
++          }
+         }
+       }
+     },
+@@ -37721,6 +38405,12 @@
+             "state" : "translated",
+             "value" : "곡 즐겨찾기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "收藏歌曲"
++          }
+         }
+       }
+     },
+@@ -37737,6 +38427,12 @@
+             "state" : "translated",
+             "value" : "Cider 곡 즐겨찾기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "在 Cider 中收藏歌曲"
++          }
+         }
+       }
+     },
+@@ -37807,6 +38503,12 @@
+             "state" : "translated",
+             "value" : "Spotify 앱에서 즐겨찾기를 직접 제어할 수 없어 설정에 연결된 Spotify 계정을 사용합니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "收藏功能使用设置中连接的 Spotify 账户；Spotify 应用本身不提供本地收藏方式。"
++          }
+         }
+       }
+     },
+@@ -37878,6 +38580,12 @@
+             "state" : "translated",
+             "value" : "파일 공유"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "文件共享"
++          }
+         }
+       }
+     },
+@@ -38120,6 +38828,12 @@
+             "state" : "translated",
+             "value" : "지문"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "指纹"
++          }
+         }
+       }
+     },
+@@ -38443,6 +39157,12 @@
+             "state" : "translated",
+             "value" : "집중 모드 켜짐"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "专注模式已开启"
++          }
+         }
+       }
+     },
+@@ -38689,6 +39409,12 @@
+             "state" : "translated",
+             "value" : "현재 재생 중인 앱이 지원하는 기능을 사용할 수 있습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "跟随正在播放的应用，因此支持该应用支持的所有操作。"
++          }
+         }
+       }
+     },
+@@ -38858,6 +39584,12 @@
+             "state" : "translated",
+             "value" : "글자색"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "前景色"
++          }
+         }
+       }
+     },
+@@ -38874,6 +39606,12 @@
+             "state" : "translated",
+             "value" : "포맷:"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "格式："
++          }
+         }
+       }
+     },
+@@ -39299,6 +40037,12 @@
+             "state" : "translated",
+             "value" : "전체 캘린더"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "完整日历"
++          }
+         }
+       }
+     },
+@@ -39331,6 +40075,12 @@
+             "state" : "translated",
+             "value" : "모든 폴더에서 서랍을 사용하려면 전체 디스크 접근 권한이 필요합니다"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "全局模式需要完全磁盘访问权限"
++          }
+         }
+       }
+     },
+@@ -40500,7 +41250,16 @@
+         }
+       }
+     },
+-    "Get %@" : {},
++    "Get %@" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "获取 %@"
++          }
++        }
++      }
++    },
+     "Get Extensions" : {
+       "localizations" : {
+         "fr" : {
+@@ -40514,6 +41273,12 @@
+             "state" : "translated",
+             "value" : "확장 프로그램 받기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "获取扩展"
++          }
+         }
+       }
+     },
+@@ -40879,6 +41644,12 @@
+             "state" : "translated",
+             "value" : "애니메이션 이름과 재생 속도를 설정하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "给它起个友好的名字，并控制播放速度。"
++          }
+         }
+       }
+     },
+@@ -40895,6 +41666,12 @@
+             "state" : "translated",
+             "value" : "시스템 음량과 별도로 각 앱의 음량을 조절하거나 소리를 끌 수 있습니다. 처음으로 앱 음량을 바꿀 때 macOS가 오디오 녹음 권한을 요청합니다. 음량을 조절하려면 앱의 소리가 Atoll을 거쳐야 하며, 오디오는 녹음되거나 디스크에 저장되지 않습니다. 음량이 100%이고 음소거하지 않은 앱의 소리는 평소처럼 스피커로 출력됩니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "为每个应用提供独立的音量和静音，不受系统音量影响。首次调整某个应用的音量时，macOS 会请求音频录制权限：只有将应用的音频路由到 Atoll 才能调整其音量，Atoll 绝不会录制音频或写入磁盘。保持 100% 且未静音的应用仍会使用正常的音频输出路径。"
++          }
+         }
+       }
+     },
+@@ -41107,6 +41884,12 @@
+             "state" : "translated",
+             "value" : "멀티모달 기능을 갖춘 Google의 Gemini AI"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "具备多模态能力的 Google Gemini AI"
++          }
+         }
+       }
+     },
+@@ -41473,6 +42256,12 @@
+             "state" : "translated",
+             "value" : "OpenAI 호환 모델을 위한 Groq의 고속 추론"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "适用于 OpenAI 兼容模型的 Groq 高速推理"
++          }
+         }
+       }
+     },
+@@ -42762,6 +43551,12 @@
+             "state" : "translated",
+             "value" : "포인터를 올릴 때까지 숨기기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "悬停前隐藏"
++          }
+         }
+       }
+     },
+@@ -43068,6 +43863,12 @@
+             "state" : "translated",
+             "value" : "고성능"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "高性能"
++          }
+         }
+       }
+     },
+@@ -43298,6 +44099,12 @@
+             "state" : "translated",
+             "value" : "가로 위치 보정"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "水平偏移"
++          }
+         }
+       }
+     },
+@@ -43362,6 +44169,12 @@
+             "state" : "translated",
+             "value" : "핫스팟 연결됨"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "热点已连接"
++          }
+         }
+       }
+     },
+@@ -43372,6 +44185,12 @@
+             "state" : "translated",
+             "value" : "핫스팟 연결됨, %@"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "热点已连接，%@"
++          }
+         }
+       }
+     },
+@@ -43592,11 +44411,35 @@
+             "state" : "translated",
+             "value" : "아이콘 가져오기가 취소되었거나 실패했습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "图标导入已取消或失败。"
++          }
++        }
++      }
++    },
++    "Icons sit in a column beside the content, leaving the notch narrower" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "图标排列在内容旁边的列中，使刘海更窄"
++          }
++        }
++      }
++    },
++    "Icons sit in a row above the content" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "图标排列在内容上方的一行中"
++          }
+         }
+       }
+     },
+-    "Icons sit in a column beside the content, leaving the notch narrower" : {},
+-    "Icons sit in a row above the content" : {},
+     "Idle" : {
+       "comment" : "A label displayed alongside the status of a GPU device.",
+       "isCommentAutoGenerated" : true,
+@@ -43858,6 +44701,12 @@
+             "state" : "translated",
+             "value" : "이미지 변환 실패"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "图片转换失败"
++          }
+         }
+       }
+     },
+@@ -43874,6 +44723,12 @@
+             "state" : "translated",
+             "value" : "이미지 크기:"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "图片尺寸："
++          }
+         }
+       }
+     },
+@@ -44055,9 +44910,36 @@
+         }
+       }
+     },
+-    "Import Settings" : {},
+-    "Import and Replace" : {},
+-    "Import…" : {},
++    "Import Settings" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "导入设置"
++          }
++        }
++      }
++    },
++    "Import and Replace" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "导入并替换"
++          }
++        }
++      }
++    },
++    "Import…" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "导入…"
++          }
++        }
++      }
++    },
+     "In Cider, open Settings > Connectivity > Manage External Application Access, switch the API on, and paste the token it generates here. If you turn its authentication off instead, leave this empty." : {
+       "localizations" : {
+         "fr" : {
+@@ -44071,6 +44953,12 @@
+             "state" : "translated",
+             "value" : "Cider에서 Settings > Connectivity > Manage External Application Access를 열고 API를 켠 다음 생성된 토큰을 여기에 붙여넣으세요. 인증을 끈 경우에는 비워 두세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "在 Cider 中打开「设置 > 连接 > 管理外部应用访问」，开启 API，并将生成的令牌粘贴到这里。如果你关闭了身份验证，则留空。"
++          }
+         }
+       }
+     },
+@@ -44192,7 +45080,16 @@
+         }
+       }
+     },
+-    "In use: %@" : {},
++    "In use: %@" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "使用中：%@"
++          }
++        }
++      }
++    },
+     "Inactive" : {
+       "localizations" : {
+         "fr" : {
+@@ -44265,6 +45162,12 @@
+             "state" : "translated",
+             "value" : "표시기만"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "仅指示器"
++          }
+         }
+       }
+     },
+@@ -45012,7 +45915,16 @@
+         }
+       }
+     },
+-    "Invalid Settings File" : {},
++    "Invalid Settings File" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "设置文件无效"
++          }
++        }
++      }
++    },
+     "Join the meeting" : {
+       "localizations" : {
+         "fr" : {
+@@ -45190,6 +46102,12 @@
+             "state" : "translated",
+             "value" : "노치가 닫혀 있을 때도 아래에 가사 표시"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "在收起的刘海下方显示歌词"
++          }
+         }
+       }
+     },
+@@ -45206,6 +46124,12 @@
+             "state" : "translated",
+             "value" : "노치가 닫혀 있을 때도 아래에 가사 표시"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "收起刘海时继续在下方显示歌词"
++          }
+         }
+       }
+     },
+@@ -45274,6 +46198,12 @@
+             "state" : "translated",
+             "value" : "미디어 출력 버튼을 열지 않아도 음량을 조절할 수 있도록 잠금 화면의 재생 버튼 아래에 음량 조절 막대를 표시합니다. Mac이 잠겨 있을 때는 음량 키로 이 막대를 조절할 수 있습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "在锁屏播放控制下方保留音量滑块，而不是将其藏在输出按钮后面。Mac 锁定时（刘海无法绘制），音量键会移动这个滑块。"
++          }
+         }
+       }
+     },
+@@ -45290,6 +46220,12 @@
+             "state" : "translated",
+             "value" : "미디어 출력 버튼을 열지 않아도 음량을 조절할 수 있도록 잠금 화면의 재생 버튼 아래에 음량 조절 막대를 표시합니다. Mac이 잠겨 있을 때는 음량 키로 이 막대를 조절할 수 있습니다. 잠금 화면 탭에서도 설정할 수 있습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "在锁屏播放控制下方保留音量滑块，而不是将其藏在输出按钮后面。Mac 锁定时（刘海无法绘制），音量键会移动这个滑块。也可在「锁屏」标签页中设置。"
++          }
+         }
+       }
+     },
+@@ -45315,7 +46251,16 @@
+         }
+       }
+     },
+-    "Keeps the lyrics of tracks already played on this Mac, so they show at once the next time, after a relaunch too, without being looked up again. When the cache is full, the lyrics used longest ago make room. Set to Off to keep none." : {},
++    "Keeps the lyrics of tracks already played on this Mac, so they show at once the next time, after a relaunch too, without being looked up again. When the cache is full, the lyrics used longest ago make room. Set to Off to keep none." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "保留本机已播放曲目的歌词，以便下次（包括重新启动后）立即显示，无需重新查询。缓存满时，会删除最久未使用的歌词。设为「关闭」则不保留。"
++          }
++        }
++      }
++    },
+     "Keyboard Backlight HUD" : {
+       "localizations" : {
+         "fr" : {
+@@ -45441,6 +46386,12 @@
+             "state" : "translated",
+             "value" : "Keyboard is locked for cleaning — click anywhere to finish"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "键盘已锁定以进行清洁 — 点击任意位置结束"
++          }
+         }
+       }
+     },
+@@ -45675,6 +46626,12 @@
+             "state" : "translated",
+             "value" : "큼"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "大"
++          }
+         }
+       }
+     },
+@@ -46426,6 +47383,12 @@
+             "state" : "translated",
+             "value" : "밝은 회색"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "浅灰色"
++          }
+         }
+       }
+     },
+@@ -47516,6 +48479,12 @@
+             "state" : "translated",
+             "value" : "로컬 AI 모델(Ollama 등)"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "本地 AI 模型（Ollama 或类似）"
++          }
+         }
+       }
+     },
+@@ -47532,6 +48501,12 @@
+             "state" : "translated",
+             "value" : "로컬 모델"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "本地模型"
++          }
+         }
+       }
+     },
+@@ -47618,6 +48593,12 @@
+             "state" : "translated",
+             "value" : "LocalSend 기기 선택 화면 스타일"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "LocalSend 设备选择器样式"
++          }
+         }
+       }
+     },
+@@ -47634,6 +48615,12 @@
+             "state" : "translated",
+             "value" : "자물쇠"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "锁定"
++          }
+         }
+       }
+     },
+@@ -48003,6 +48990,12 @@
+             "state" : "translated",
+             "value" : "잠금 화면 미리보기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "锁屏预览"
++          }
+         }
+       }
+     },
+@@ -48258,6 +49251,12 @@
+             "state" : "translated",
+             "value" : "잠금 화면 설정 섹션"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "锁屏设置区域"
++          }
+         }
+       }
+     },
+@@ -48434,6 +49433,12 @@
+             "state" : "translated",
+             "value" : "반복 재생"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "循环"
++          }
+         }
+       }
+     },
+@@ -49247,6 +50252,12 @@
+             "state" : "translated",
+             "value" : "가사 강조"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "歌词高亮"
++          }
+         }
+       }
+     },
+@@ -49324,7 +50335,16 @@
+         }
+       }
+     },
+-    "Lyrics cache" : {},
++    "Lyrics cache" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "歌词缓存"
++          }
++        }
++      }
++    },
+     "Lyrics get their own panel beside the player. Turn the calendar on to move them under the artist name instead." : {
+       "localizations" : {
+         "fr" : {
+@@ -49481,7 +50501,16 @@
+         }
+       }
+     },
+-    "Maccy handles the clipboard. Atoll's own history and clipboard shortcut are turned off." : {},
++    "Maccy handles the clipboard. Atoll's own history and clipboard shortcut are turned off." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Maccy 正在管理剪贴板。Atoll 自带的剪贴板历史和快捷键已关闭。"
++          }
++        }
++      }
++    },
+     "Made with ❤️ by Ebullioscopic" : {
+       "comment" : "A footer text that credits the developer of the app.",
+       "isCommentAutoGenerated" : true,
+@@ -49655,6 +50684,12 @@
+             "state" : "translated",
+             "value" : "앱 권한 관리"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "管理应用权限"
++          }
+         }
+       }
+     },
+@@ -50181,6 +51216,12 @@
+             "state" : "translated",
+             "value" : "애니메이션 크기를 노치에 맞추거나 노치보다 크게 표시할 수 있습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "匹配刘海的尺寸，或有意超出它。"
++          }
+         }
+       }
+     },
+@@ -50717,6 +51758,12 @@
+             "state" : "translated",
+             "value" : "미디어 출력"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "媒体输出"
++          }
+         }
+       }
+     },
+@@ -52840,6 +53887,12 @@
+             "state" : "translated",
+             "value" : "미니 보기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "迷你视图"
++          }
+         }
+       }
+     },
+@@ -53513,6 +54566,12 @@
+             "state" : "translated",
+             "value" : "최근에 복사한 항목을 기록합니다. %@ 키를 눌러 클립보드 기록을 열 수 있습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "监控剪贴板变化并保留最近复制内容的历史记录。按 %@ 打开剪贴板历史。"
++          }
+         }
+       }
+     },
+@@ -53529,6 +54588,12 @@
+             "state" : "translated",
+             "value" : "최근에 복사한 항목을 기록합니다. 단축키 탭에서 클립보드 기록을 여는 키를 설정할 수 있습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "监控剪贴板变化并保留最近复制内容的历史记录。请在「快捷键」中设置快捷键以打开剪贴板历史。"
++          }
+         }
+       }
+     },
+@@ -53944,6 +55009,12 @@
+             "state" : "translated",
+             "value" : "마우스 입력 전달"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "鼠标上报"
++          }
+         }
+       }
+     },
+@@ -54714,6 +55785,12 @@
+             "state" : "translated",
+             "value" : "잠금 화면에서 음량 조절 막대를 사용하려면 위의 “미디어 출력 변경” 제어기 표시를 켜세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "需要上面的「更改媒体输出」控制项，锁屏面板的音量滑块取自该项。"
++          }
+         }
+       }
+     },
+@@ -54730,6 +55807,12 @@
+             "state" : "translated",
+             "value" : "잠금 화면에서 음량 조절 막대를 사용하려면 미디어 탭에서 “미디어 출력 변경” 제어기 표시를 켜세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "需要在「媒体」标签页开启「显示「更改媒体输出」控制项」，锁屏面板的音量滑块取自该项。"
++          }
+         }
+       }
+     },
+@@ -55138,6 +56221,12 @@
+             "state" : "translated",
+             "value" : "New API 계정 오류"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "New API 账户错误"
++          }
+         }
+       }
+     },
+@@ -55154,6 +56243,12 @@
+             "state" : "translated",
+             "value" : "New API 계정"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "New API 账户"
++          }
+         }
+       }
+     },
+@@ -55164,6 +56259,12 @@
+             "state" : "translated",
+             "value" : "New API 제공자"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "New API 提供商"
++          }
+         }
+       }
+     },
+@@ -55254,6 +56355,12 @@
+             "state" : "translated",
+             "value" : "미지원"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "否"
++          }
+         }
+       }
+     },
+@@ -55598,6 +56705,12 @@
+             "state" : "translated",
+             "value" : "인터넷에 연결되어 있지 않습니다"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "无互联网连接"
++          }
+         }
+       }
+     },
+@@ -55696,6 +56809,12 @@
+             "state" : "translated",
+             "value" : "오디오를 재생 중인 앱이 없습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "没有应用正在播放音频。"
++          }
+         }
+       }
+     },
+@@ -55882,6 +57001,12 @@
+             "state" : "translated",
+             "value" : "내용 없음"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "无内容"
++          }
+         }
+       }
+     },
+@@ -57709,6 +58834,12 @@
+             "state" : "translated",
+             "value" : "사용할 수 없음"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "不可用"
++          }
+         }
+       }
+     },
+@@ -57788,7 +58919,16 @@
+         }
+       }
+     },
+-    "Not installed" : {},
++    "Not installed" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "未安装"
++          }
++        }
++      }
++    },
+     "Notch Experiences" : {
+       "comment" : "A toggle that enables or disables the \"Notch Experiences\" feature for a specific app.",
+       "isCommentAutoGenerated" : true,
+@@ -57976,6 +59116,12 @@
+             "state" : "translated",
+             "value" : "노치 탭"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "刘海标签页"
++          }
+         }
+       }
+     },
+@@ -58635,6 +59781,12 @@
+             "state" : "translated",
+             "value" : "노치 안에서 애니메이션의 위치를 조정하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "微调刘海内的动画。"
++          }
+         }
+       }
+     },
+@@ -58876,6 +60028,12 @@
+             "state" : "translated",
+             "value" : "위치 보정"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "偏移"
++          }
+         }
+       }
+     },
+@@ -58999,6 +60157,12 @@
+             "state" : "translated",
+             "value" : "초기 설정"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "初始设置"
++          }
+         }
+       }
+     },
+@@ -59371,6 +60535,12 @@
+             "state" : "translated",
+             "value" : "불투명도"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "不透明度"
++          }
+         }
+       }
+     },
+@@ -59387,10 +60557,25 @@
+             "state" : "translated",
+             "value" : "열기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "打开"
++          }
++        }
++      }
++    },
++    "Open %@" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "打开 %@"
++          }
+         }
+       }
+     },
+-    "Open %@" : {},
+     "Open Accessibility Settings" : {
+       "localizations" : {
+         "fr" : {
+@@ -59404,6 +60589,12 @@
+             "state" : "translated",
+             "value" : "손쉬운 사용 설정 열기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "打开辅助功能设置"
++          }
+         }
+       }
+     },
+@@ -59442,6 +60633,12 @@
+             "state" : "translated",
+             "value" : "개발자 도구 설정 열기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "打开开发者工具设置"
++          }
+         }
+       }
+     },
+@@ -59458,6 +60655,12 @@
+             "state" : "translated",
+             "value" : "전체 디스크 접근 설정 열기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "打开完全磁盘访问权限设置"
++          }
+         }
+       }
+     },
+@@ -59642,6 +60845,12 @@
+             "state" : "translated",
+             "value" : "개인정보 보호 설정 열기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "打开隐私设置"
++          }
+         }
+       }
+     },
+@@ -60063,6 +61272,12 @@
+             "state" : "translated",
+             "value" : "고급 추론 능력을 갖춘 OpenAI의 GPT 모델"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "具备高级推理能力的 OpenAI GPT 模型"
++          }
+         }
+       }
+     },
+@@ -60189,6 +61404,12 @@
+             "state" : "translated",
+             "value" : "클립보드 기록 패널을 엽니다. 현재 단축키는 %@입니다. 클립보드 기능이 켜져 있어야 사용할 수 있습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "打开剪贴板历史面板（当前为 %@）。仅在启用剪贴板功能时可用。"
++          }
+         }
+       }
+     },
+@@ -60263,6 +61484,12 @@
+             "state" : "translated",
+             "value" : "클립보드 기록 패널을 엽니다. 설정된 단축키가 없습니다. 클립보드 기능이 켜져 있어야 사용할 수 있습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "打开剪贴板历史面板。未设置快捷键。仅在启用剪贴板功能时可用。"
++          }
+         }
+       }
+     },
+@@ -60383,6 +61610,12 @@
+             "state" : "translated",
+             "value" : "Option을 Meta 키로 사용"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "将 Option 用作 Meta"
++          }
+         }
+       }
+     },
+@@ -60577,6 +61810,12 @@
+             "state" : "translated",
+             "value" : "출력 크기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "输出"
++          }
+         }
+       }
+     },
+@@ -60773,6 +62012,12 @@
+             "state" : "translated",
+             "value" : "PDF 생성 실패"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "创建 PDF 失败"
++          }
+         }
+       }
+     },
+@@ -61724,6 +62969,12 @@
+             "state" : "translated",
+             "value" : "개인용 핫스팟"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "个人热点"
++          }
+         }
+       }
+     },
+@@ -62259,6 +63510,12 @@
+             "state" : "translated",
+             "value" : "항목을 여기에 보관하려면 고정하세요"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "固定项目以保留在此处"
++          }
+         }
+       }
+     },
+@@ -62275,6 +63532,12 @@
+             "state" : "translated",
+             "value" : "닫힌 노치 아래에 가사 고정"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "将歌词固定到收起的刘海"
++          }
+         }
+       }
+     },
+@@ -62423,6 +63686,12 @@
+             "state" : "translated",
+             "value" : "한 번 재생"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "播放一次"
++          }
+         }
+       }
+     },
+@@ -62595,6 +63864,12 @@
+             "state" : "translated",
+             "value" : "재생 속도"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "播放速度"
++          }
+         }
+       }
+     },
+@@ -62611,6 +63886,12 @@
+             "state" : "translated",
+             "value" : "재생은 별도 설정 없이 제어할 수 있습니다. 곡 즐겨찾기를 사용하려면 Atoll이 Cider에 직접 연결해야 합니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "播放本身不需要这些。只有「收藏歌曲」控制项需要，因为 macOS 的「正在播放」接口无法传递收藏状态——Atoll 必须直接向 Cider 查询。"
++          }
+         }
+       }
+     },
+@@ -63217,6 +64498,12 @@
+             "state" : "translated",
+             "value" : "위치 및 여백"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "位置与内边距"
++          }
+         }
+       }
+     },
+@@ -63234,6 +64521,12 @@
+             "state" : "translated",
+             "value" : "절전"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "省电"
++          }
+         }
+       }
+     },
+@@ -63272,6 +64565,12 @@
+             "state" : "translated",
+             "value" : "메타데이터 유지"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "保留元数据"
++          }
+         }
+       }
+     },
+@@ -63854,6 +65153,12 @@
+             "state" : "translated",
+             "value" : "개인정보 보호"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "隐私"
++          }
+         }
+       }
+     },
+@@ -64477,6 +65782,12 @@
+             "state" : "translated",
+             "value" : "빠른 프리셋"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "快速预设"
++          }
+         }
+       }
+     },
+@@ -65131,6 +66442,12 @@
+             "state" : "translated",
+             "value" : "읽기 전용"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "只读"
++          }
+         }
+       }
+     },
+@@ -65403,6 +66720,12 @@
+             "state" : "translated",
+             "value" : "추천 응용 프로그램"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "推荐应用"
++          }
+         }
+       }
+     },
+@@ -65647,6 +66970,12 @@
+             "state" : "translated",
+             "value" : "녹화 제어기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "录屏控制"
++          }
+         }
+       }
+     },
+@@ -65717,6 +67046,12 @@
+             "state" : "translated",
+             "value" : "포인터를 올렸을 때 녹화 표시 방식"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "录屏悬停样式"
++          }
+         }
+       }
+     },
+@@ -66052,7 +67387,16 @@
+         }
+       }
+     },
+-    "Relaunch Now" : {},
++    "Relaunch Now" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "立即重新启动"
++          }
++        }
++      }
++    },
+     "Release name" : {
+       "localizations" : {
+         "ar" : {
+@@ -66450,6 +67794,12 @@
+             "state" : "translated",
+             "value" : "미리 알림 정렬"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "提醒对齐方式"
++          }
+         }
+       }
+     },
+@@ -66460,6 +67810,12 @@
+             "state" : "translated",
+             "value" : "미리 알림 세로 위치 보정"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "提醒垂直偏移"
++          }
+         }
+       }
+     },
+@@ -66874,6 +68230,12 @@
+             "state" : "translated",
+             "value" : "이름 변경"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "重命名"
++          }
+         }
+       }
+     },
+@@ -66890,6 +68252,12 @@
+             "state" : "translated",
+             "value" : "파일 이름 변경"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "重命名文件"
++          }
+         }
+       }
+     },
+@@ -67049,8 +68417,26 @@
+         }
+       }
+     },
+-    "Replace Current Settings?" : {},
+-    "Replace the Original Item" : {},
++    "Replace Current Settings?" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "替换当前设置？"
++          }
++        }
++      }
++    },
++    "Replace the Original Item" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "替换原项目"
++          }
++        }
++      }
++    },
+     "Replaces the artwork tile with the live canvas when the current app provides one, and reuses that moving canvas for the surrounding lighting effect." : {
+       "localizations" : {
+         "fr" : {
+@@ -67174,6 +68560,12 @@
+             "state" : "translated",
+             "value" : "손쉬운 사용 권한 요청"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "请求辅助功能权限"
++          }
+         }
+       }
+     },
+@@ -67184,6 +68576,12 @@
+             "state" : "translated",
+             "value" : "폴더 접근 권한 요청"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "请求文件夹访问权限"
++          }
+         }
+       }
+     },
+@@ -67386,6 +68784,12 @@
+             "state" : "translated",
+             "value" : "사용하려면 위에서 미리 알림 실시간 현황을 켜세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "需要提醒实时活动，该功能已在上方区域关闭。"
++          }
+         }
+       }
+     },
+@@ -68186,6 +69590,12 @@
+             "state" : "translated",
+             "value" : "모든 앱의 음량 초기화"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "重置所有应用音量"
++          }
+         }
+       }
+     },
+@@ -68690,7 +70100,16 @@
+         }
+       }
+     },
+-    "Resting the pointer on a tab selects it, without a click." : {},
++    "Resting the pointer on a tab selects it, without a click." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "将指针停在标签上即可选中，无需点击。"
++          }
++        }
++      }
++    },
+     "Restore" : {
+       "comment" : "The text for a button that restores default settings.",
+       "isCommentAutoGenerated" : true,
+@@ -68871,7 +70290,16 @@
+         }
+       }
+     },
+-    "Restore settings from a file" : {},
++    "Restore settings from a file" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "从文件恢复设置"
++          }
++        }
++      }
++    },
+     "Restricted" : {
+       "localizations" : {
+         "fr" : {
+@@ -69041,6 +70469,12 @@
+             "state" : "translated",
+             "value" : "스크롤 제스처 방향 반전"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "反转滚动手势"
++          }
+         }
+       }
+     },
+@@ -69169,6 +70603,12 @@
+             "state" : "translated",
+             "value" : "권한 취소됨"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "已撤销"
++          }
+         }
+       }
+     },
+@@ -69456,6 +70896,12 @@
+             "state" : "translated",
+             "value" : "회전"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "旋转"
++          }
+         }
+       }
+     },
+@@ -70022,10 +71468,25 @@
+             "state" : "translated",
+             "value" : "앱을 다시 열어도 기록 유지"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "跨重启保存历史"
++          }
++        }
++      }
++    },
++    "Save all settings to a file" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "将所有设置保存到文件"
++          }
+         }
+       }
+     },
+-    "Save all settings to a file" : {},
+     "Scale" : {
+       "localizations" : {
+         "fr" : {
+@@ -70039,6 +71500,12 @@
+             "state" : "translated",
+             "value" : "배율"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "缩放"
++          }
+         }
+       }
+     },
+@@ -71054,6 +72521,12 @@
+             "state" : "translated",
+             "value" : "클립보드 검색"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "搜索剪贴板"
++          }
+         }
+       }
+     },
+@@ -71586,6 +73059,12 @@
+             "state" : "translated",
+             "value" : "%@로 공유할 파일 선택"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "为 %@ 选择文件"
++          }
+         }
+       }
+     },
+@@ -71602,6 +73081,12 @@
+             "state" : "translated",
+             "value" : "타이머 소리 선택"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "选择计时器声音"
++          }
+         }
+       }
+     },
+@@ -71736,6 +73221,12 @@
+             "state" : "translated",
+             "value" : "공유할 파일 선택"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "选择要共享的文件"
++          }
+         }
+       }
+     },
+@@ -72653,8 +74144,26 @@
+         }
+       }
+     },
+-    "Settings Backup" : {},
+-    "Settings Imported" : {},
++    "Settings Backup" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "设置备份"
++          }
++        }
++      }
++    },
++    "Settings Imported" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "设置已导入"
++          }
++        }
++      }
++    },
+     "Settings icon in notch" : {
+       "localizations" : {
+         "fr" : {
+@@ -72780,6 +74289,12 @@
+             "state" : "translated",
+             "value" : "공유…"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "共享…"
++          }
+         }
+       }
+     },
+@@ -73577,6 +75092,12 @@
+             "state" : "translated",
+             "value" : "“미디어 출력 변경” 제어기 표시"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "显示「更改媒体输出」控制项"
++          }
+         }
+       }
+     },
+@@ -74173,6 +75694,12 @@
+             "state" : "translated",
+             "value" : "노치에 앱별 음량 아이콘 표시"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "在刘海中显示应用音量图标"
++          }
+         }
+       }
+     },
+@@ -74922,6 +76449,12 @@
+             "state" : "translated",
+             "value" : "다운로드 속도 표시"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "显示下载速度"
++          }
+         }
+       }
+     },
+@@ -75423,6 +76956,12 @@
+             "state" : "translated",
+             "value" : "Finder에서 보기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "在访达中显示"
++          }
+         }
+       }
+     },
+@@ -75826,6 +77365,12 @@
+             "state" : "translated",
+             "value" : "가사를 옆에 표시 (캘린더 끄기 필요)"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "在侧边显示歌词（需关闭日历）"
++          }
+         }
+       }
+     },
+@@ -77143,6 +78688,12 @@
+             "state" : "translated",
+             "value" : "색상 선택기 버튼에 붙은 드롭다운으로 색상 선택기를 표시합니다"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "将取色器显示为附加在取色按钮上的下拉菜单"
++          }
+         }
+       }
+     },
+@@ -77160,6 +78711,12 @@
+             "state" : "translated",
+             "value" : "노치 근처에 떠 있는 패널로 색상 선택기를 표시합니다"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "在刘海附近的浮动面板中显示取色器"
++          }
+         }
+       }
+     },
+@@ -77344,6 +78901,12 @@
+             "state" : "translated",
+             "value" : "상태만 표시"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "仅显示状态，无法更改"
++          }
+         }
+       }
+     },
+@@ -77850,6 +79413,12 @@
+             "state" : "translated",
+             "value" : "크기 및 자르기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "尺寸与裁剪"
++          }
+         }
+       }
+     },
+@@ -78275,6 +79844,12 @@
+             "state" : "translated",
+             "value" : "배터리 사용 시간을 최대화하는 느린 감지(4Hz)입니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "较慢的检测速度（4Hz），以最大限度延长电池续航。"
++          }
+         }
+       }
+     },
+@@ -78291,6 +79866,12 @@
+             "state" : "translated",
+             "value" : "작음"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "小"
++          }
+         }
+       }
+     },
+@@ -78953,6 +80534,12 @@
+             "state" : "translated",
+             "value" : "단색"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "纯色"
++          }
+         }
+       }
+     },
+@@ -78969,6 +80556,12 @@
+             "state" : "translated",
+             "value" : "불투명 자동"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "纯色（自动）"
++          }
+         }
+       }
+     },
+@@ -78985,6 +80578,12 @@
+             "state" : "translated",
+             "value" : "불투명 다크"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "纯色（深色）"
++          }
+         }
+       }
+     },
+@@ -79001,6 +80600,12 @@
+             "state" : "translated",
+             "value" : "불투명 라이트"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "纯色（浅色）"
++          }
+         }
+       }
+     },
+@@ -79076,6 +80681,12 @@
+             "state" : "translated",
+             "value" : "소스"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "来源"
++          }
+         }
+       }
+     },
+@@ -79783,6 +81394,12 @@
+             "state" : "translated",
+             "value" : "부드러운 반응성을 위한 표준 감지(16Hz)입니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "标准检测速度（16Hz），响应流畅。"
++          }
+         }
+       }
+     },
+@@ -80356,6 +81973,12 @@
+             "state" : "translated",
+             "value" : "자주 쓰는 배치를 선택한 다음 원하는 대로 조정하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "从常用布局开始，再做调整。"
++          }
+         }
+       }
+     },
+@@ -81501,6 +83124,12 @@
+             "state" : "translated",
+             "value" : "노치가 닫혀 있을 때 가사 숨기기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "停止在收起的刘海下方显示歌词"
++          }
+         }
+       }
+     },
+@@ -81978,6 +83607,12 @@
+             "state" : "translated",
+             "value" : "지원"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "支持"
++          }
+         }
+       }
+     },
+@@ -82168,10 +83803,25 @@
+             "state" : "translated",
+             "value" : "스윕"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "扫过"
++          }
++        }
++      }
++    },
++    "Switch tabs on hover" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "悬停切换标签"
++          }
+         }
+       }
+     },
+-    "Switch tabs on hover" : {},
+     "Symbol" : {
+       "localizations" : {
+         "en" : {
+@@ -82667,6 +84317,12 @@
+             "state" : "translated",
+             "value" : "TIDAL"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "TIDAL"
++          }
+         }
+       }
+     },
+@@ -82683,6 +84339,12 @@
+             "state" : "translated",
+             "value" : "TIDAL에서는 하트로 즐겨찾기 상태를 확인할 수 있습니다. 임의 재생과 반복 재생은 재생 메뉴에서 제어합니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "TIDAL 不提供设置收藏的方式，因此心形图标仅显示状态而无法点击。随机播放和循环播放可通过「播放」菜单设置。"
++          }
+         }
+       }
+     },
+@@ -82740,8 +84402,26 @@
+         }
+       }
+     },
+-    "Tab Bar" : {},
+-    "Tab bar position" : {},
++    "Tab Bar" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "标签栏"
++          }
++        }
++      }
++    },
++    "Tab bar position" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "标签栏位置"
++          }
++        }
++      }
++    },
+     "Take area screenshot" : {
+       "localizations" : {
+         "fr" : {
+@@ -83381,7 +85061,16 @@
+         }
+       }
+     },
+-    "That conversion is not supported." : {},
++    "That conversion is not supported." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "不支持该转换。"
++          }
++        }
++      }
++    },
+     "That file could not be loaded as an image." : {
+       "localizations" : {
+         "ko" : {
+@@ -83389,10 +85078,25 @@
+             "state" : "translated",
+             "value" : "이 파일을 이미지로 불러올 수 없습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "无法将该文件作为图片加载。"
++          }
++        }
++      }
++    },
++    "That video has no audio track to extract." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "该视频没有可提取的音轨。"
++          }
+         }
+       }
+     },
+-    "That video has no audio track to extract." : {},
+     "The app is currently using %@ MB, which exceeds the safe limit of %@ MB. Restart now to free memory?" : {
+       "localizations" : {
+         "en" : {
+@@ -83457,6 +85161,12 @@
+             "state" : "translated",
+             "value" : "현재 줄이 움직이지 않는 고정 그레이디언트 하나로 표시됩니다. 스윕이 도입되기 전의 가사 표시 방식입니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "当前行使用固定不动的渐变色高亮，类似扫过效果之前的歌词标记方式。"
++          }
+         }
+       }
+     },
+@@ -83474,11 +85184,35 @@
+             "state" : "translated",
+             "value" : "현재 줄이 단일 색상으로 표시되며 지나가는 효과가 없습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "当前行使用单一纯色高亮，没有扫过效果。"
++          }
++        }
++      }
++    },
++    "The export did not finish." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "导出未完成。"
++          }
++        }
++      }
++    },
++    "The file is not an Atoll settings backup." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "该文件不是 Atoll 设置备份。"
++          }
+         }
+       }
+     },
+-    "The export did not finish." : {},
+-    "The file is not an Atoll settings backup." : {},
+     "The highlight travels across the line word by word, in reading order." : {
+       "extractionState" : "stale",
+       "localizations" : {
+@@ -83493,6 +85227,12 @@
+             "state" : "translated",
+             "value" : "하이라이트가 읽는 순서대로 단어마다 줄을 따라 이동합니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "高亮按阅读顺序逐词扫过整行。"
++          }
+         }
+       }
+     },
+@@ -83562,7 +85302,16 @@
+         }
+       }
+     },
+-    "The notch clipboard icon opens %1$@. From the keyboard, use %2$@'s own hotkey." : {},
++    "The notch clipboard icon opens %1$@. From the keyboard, use %2$@'s own hotkey." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "刘海中的剪贴板图标会打开 %1$@。使用键盘时，请使用 %2$@ 自身的快捷键。"
++          }
++        }
++      }
++    },
+     "The th-ch desktop app's local API server, which Atoll is already authenticated with." : {
+       "localizations" : {
+         "fr" : {
+@@ -83576,6 +85325,12 @@
+             "state" : "translated",
+             "value" : "Atoll이 이미 인증을 마친 th-ch 데스크톱 앱의 로컬 API 서버를 사용합니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "th-ch 桌面应用的本地 API 服务器，Atoll 已通过身份验证。"
++          }
+         }
+       }
+     },
+@@ -83922,6 +85677,12 @@
+             "state" : "translated",
+             "value" : "외부 DDC 앱 연동"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "第三方 DDC 应用集成"
++          }
+         }
+       }
+     },
+@@ -83932,6 +85693,12 @@
+             "state" : "translated",
+             "value" : "외부 DDC 제공 앱"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "第三方 DDC 提供商"
++          }
+         }
+       }
+     },
+@@ -84184,6 +85951,12 @@
+             "state" : "translated",
+             "value" : "Atoll에서 %@ 계정과 저장된 API 키가 삭제됩니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "这将从 Atoll 中移除 %@ 及其保存的 API 密钥。"
++          }
+         }
+       }
+     },
+@@ -84247,8 +86020,26 @@
+         }
+       }
+     },
+-    "This settings file was created by a newer version of Atoll. Update Atoll and try again." : {},
+-    "This will overwrite all your current Atoll settings with the values from the imported file. This cannot be undone." : {},
++    "This settings file was created by a newer version of Atoll. Update Atoll and try again." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "此设置文件由更新版本的 Atoll 创建。请更新 Atoll 后重试。"
++          }
++        }
++      }
++    },
++    "This will overwrite all your current Atoll settings with the values from the imported file. This cannot be undone." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "这将用导入文件中的值覆盖当前所有 Atoll 设置，且无法撤销。"
++          }
++        }
++      }
++    },
+     "Tiler" : {
+       "localizations" : {
+         "fr" : {
+@@ -85744,7 +87535,16 @@
+         }
+       }
+     },
+-    "Top" : {},
++    "Top" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "顶部"
++          }
++        }
++      }
++    },
+     "Top Processes" : {
+       "localizations" : {
+         "fr" : {
+@@ -86031,6 +87831,12 @@
+             "state" : "translated",
+             "value" : "변형 및 표시"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "变换与显示"
++          }
+         }
+       }
+     },
+@@ -86164,6 +87970,12 @@
+             "state" : "translated",
+             "value" : "다른 검색어를 입력해 보세요"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "尝试其他搜索词"
++          }
+         }
+       }
+     },
+@@ -86771,6 +88583,12 @@
+             "state" : "translated",
+             "value" : "거의 즉시 숨기기 위한 초고속 감지(30Hz)입니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "超快检测速度（30Hz），几乎即时隐藏。"
++          }
+         }
+       }
+     },
+@@ -86803,6 +88621,12 @@
+             "state" : "translated",
+             "value" : "아이콘 파일을 저장할 수 없습니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "无法保存图标文件。"
++          }
+         }
+       }
+     },
+@@ -87075,6 +88899,12 @@
+             "state" : "translated",
+             "value" : "알 수 없는 아티스트"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "未知艺术家"
++          }
+         }
+       }
+     },
+@@ -87232,6 +89062,12 @@
+             "state" : "translated",
+             "value" : "닫힌 노치 아래 가사 고정 해제"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "取消将歌词固定到收起的刘海"
++          }
+         }
+       }
+     },
+@@ -88044,6 +89880,12 @@
+             "state" : "translated",
+             "value" : "Bluetooth HUD에 3D 아이콘 사용"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "使用 3D 蓝牙 HUD 图标"
++          }
+         }
+       }
+     },
+@@ -89905,6 +91747,12 @@
+             "state" : "translated",
+             "value" : "세로 위치 보정"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "垂直偏移"
++          }
+         }
+       }
+     },
+@@ -90293,6 +92141,12 @@
+             "state" : "translated",
+             "value" : "표시 높이"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "可见高度"
++          }
+         }
+       }
+     },
+@@ -90309,6 +92163,12 @@
+             "state" : "translated",
+             "value" : "표시 너비"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "可见宽度"
++          }
+         }
+       }
+     },
+@@ -91250,6 +93110,12 @@
+             "state" : "translated",
+             "value" : "미디어 소스별 지원 기능"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "各来源支持的功能"
++          }
+         }
+       }
+     },
+@@ -91371,7 +93237,16 @@
+         }
+       }
+     },
+-    "When LRCLIB only times each line, also asks NetEase Cloud Music for lyrics timed word by word, so the Sweep highlight follows the singing. While this is on, the title and artist of those tracks are sent to NetEase. NetEase is always asked when LRCLIB has no lyrics." : {},
++    "When LRCLIB only times each line, also asks NetEase Cloud Music for lyrics timed word by word, so the Sweep highlight follows the singing. While this is on, the title and artist of those tracks are sent to NetEase. NetEase is always asked when LRCLIB has no lyrics." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "当 LRCLIB 仅提供逐行时间轴时，还会向网易云音乐请求逐词时间轴歌词，使「扫过」高亮跟随演唱。开启此功能后，这些曲目的标题和艺术家会发送给网易云音乐。当 LRCLIB 没有歌词时，始终会向网易云音乐请求。"
++          }
++        }
++      }
++    },
+     "When bold-as-bright is off, bold text uses a heavier font weight instead of bright ANSI colors." : {
+       "localizations" : {
+         "fr" : {
+@@ -91922,11 +93797,25 @@
+             "state" : "translated",
+             "value" : "이 옵션을 끄면 클립보드 기록이 앱을 종료할 때까지만 메모리에 남으며, 이전에 디스크에 저장된 기록도 지워집니다. 고정한 항목은 이 설정과 관계없이 유지됩니다."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "关闭后，剪贴板历史仅保存在本次会话的内存中，绝不写入磁盘。关闭此选项也会清除已保存的历史记录。固定项目不受影响。"
++          }
+         }
+       }
+     },
+     "While sound plays through a display, the volume keys are left to %@ and Atoll shows its volume events. With built-in speakers or Bluetooth audio, Atoll handles the volume keys itself." : {
+-      "comment" : "A description below the toggle that explains the effect of enabling the external volume control listener. %@ is the name of the display app (Lunar or BetterDisplay)."
++      "comment" : "A description below the toggle that explains the effect of enabling the external volume control listener. %@ is the name of the display app (Lunar or BetterDisplay).",
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "当声音通过显示器播放时，音量键交由 %@ 处理，Atoll 会显示其音量事件。使用内置扬声器或蓝牙音频时，Atoll 自行处理音量键。"
++          }
++        }
++      }
+     },
+     "White" : {
+       "localizations" : {
+@@ -91993,6 +93882,12 @@
+             "state" : "translated",
+             "value" : "흰색 (투명)"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "白色（透明）"
++          }
+         }
+       }
+     },
+@@ -92009,6 +93904,12 @@
+             "state" : "translated",
+             "value" : "Wi-Fi 네트워크"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Wi-Fi 网络"
++          }
+         }
+       }
+     },
+@@ -92025,6 +93926,12 @@
+             "state" : "translated",
+             "value" : "Wi-Fi 연결됨"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Wi-Fi 已连接"
++          }
+         }
+       }
+     },
+@@ -92035,6 +93942,12 @@
+             "state" : "translated",
+             "value" : "Wi-Fi 연결됨, %@"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Wi-Fi 已连接，%@"
++          }
+         }
+       }
+     },
+@@ -92215,6 +94128,12 @@
+             "state" : "translated",
+             "value" : "위젯"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "小组件"
++          }
+         }
+       }
+     },
+@@ -92534,6 +94453,12 @@
+             "state" : "translated",
+             "value" : "정지 버튼 포함"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "带停止按钮"
++          }
+         }
+       }
+     },
+@@ -92544,10 +94469,25 @@
+             "state" : "translated",
+             "value" : "현재 서랍은 문서 및 다운로드 폴더의 파일만 읽을 수 있습니다. 모든 폴더에서 사용하려면 전체 디스크 접근을 허용하세요."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "没有完全磁盘访问权限时，搁板只能读取「文稿」和「下载」中的文件。授予完全磁盘访问权限后，搁板才能全局工作。"
++          }
++        }
++      }
++    },
++    "Word-by-word timing" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "逐词时间轴"
++          }
+         }
+       }
+     },
+-    "Word-by-word timing" : {},
+     "Works with most media apps, including browsers, to detect what's playing. Note: This may be removed in a future macOS version." : {
+       "comment" : "Description of a media controller type when it works with most media apps, including browsers, to detect what's playing. Note: This may be removed in a future macOS version.",
+       "isCommentAutoGenerated" : true,
+@@ -92779,6 +94719,12 @@
+             "state" : "translated",
+             "value" : "지원"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "是"
++          }
+         }
+       }
+     },
+@@ -93375,7 +95321,16 @@
+         }
+       }
+     },
+-    "Your settings have been restored. Relaunch Atoll so every feature picks up the imported settings." : {},
++    "Your settings have been restored. Relaunch Atoll so every feature picks up the imported settings." : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "你的设置已恢复。请重新启动 Atoll，以便所有功能应用导入的设置。"
++          }
++        }
++      }
++    },
+     "Your support funds software development learning for students in 9th–12th grade." : {
+       "comment" : "A footer note explaining the app's funding.",
+       "isCommentAutoGenerated" : true,
+@@ -93545,6 +95500,12 @@
+             "state" : "translated",
+             "value" : "예: 1920"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "例如 1920"
++          }
+         }
+       }
+     },
+@@ -94277,6 +96238,12 @@
+             "state" : "translated",
+             "value" : "q"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "q"
++          }
+         }
+       }
+     },
+@@ -95647,7 +97614,16 @@
+       },
+       "shouldTranslate" : false
+     },
+-    "Show remaining quota instead of usage" : {},
++    "Show remaining quota instead of usage" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "显示剩余配额而非已用量"
++          }
++        }
++      }
++    },
+     "NetEase Cloud Music" : {
+       "localizations" : {
+         "zh-Hans" : {
+@@ -96170,576 +98146,1059 @@
+         }
+       }
+     },
+-    "Island top margin" : {},
+-    "Open the full notch when hovered" : {},
+-    "Skips revealing the closed notch first." : {},
+-    "Close automatically after 3 seconds" : {},
+-    "No city found with that name." : {},
+-    "Showing weather for %@." : {},
+-    "Hide widgets during screen saver" : {},
+-    "Use a custom location" : {},
+-    "Show battery in Minimalistic UI" : {},
+-    "Shows the expanded player as soon as the Mac locks, without changing the wallpaper. Click the album art to switch size." : {},
+-    "Colors the gauges in the circular layout and the icons in the inline layout." : {},
+-    "Weather uses this city instead of Location Services." : {},
+-    "Searching…" : {},
+-    "Turn on Show battery indicator in Battery settings to use this." : {},
+-    "Open player with large album art" : {},
+-    "City" : {},
+-    "Turn on Show battery in Minimalistic UI to use this." : {},
+-    "When the calendar has the Home tab to itself, turn this off to show only the day's events." : {},
+-    "Show beside music player" : {},
+-    "Timer name" : {},
+-    "Double-click to rename" : {},
+-    "Turn this off to give the music player the whole Home tab. The calendar still appears there when the player is hidden." : {},
+-    "Show date picker" : {},
+-    "Return to Notch" : {},
+-    "Terminal is in a floating window" : {},
+-    "Show Window" : {},
+-    "Open to terminal while a command runs" : {},
+-    "The notch opens on the terminal while a command is running in it, until the command finishes or you switch to another tab." : {},
+-    "Open in floating window" : {},
+-    "Mirroring Clock timers reads the system log, so macOS may ask for Developer Tools access." : {},
+-    "Enter a DeepSeek API key." : {},
+-    "DeepSeek" : {},
+-    "Custom model ID" : {},
+-    "Save DeepSeek Key" : {},
+-    "No balance reported" : {},
+-    "Topped up %@" : {},
+-    "Reads the system log while AirPods are connected, so macOS may ask for Developer Tools access." : {},
+-    "DeepSeek request failed. Check the saved API key." : {},
+-    "Sent instead of the model picked above, for example a model name on your own server." : {},
+-    "Optional" : {},
+-    "Unable to store the DeepSeek key (Keychain status %d)." : {},
+-    "Change to use an OpenAI-compatible proxy or local server. The API key is optional for other servers." : {},
+-    "Already on in System Settings? Remove Atoll from the Accessibility list with the − button, then add it again." : {},
+-    "Granted %@" : {},
+-    "Shows your prepaid DeepSeek balance and warns when it is too low for API calls. The key is stored in the macOS Keychain." : {},
+-    "DeepSeek returned an invalid response" : {},
+-    "Balance too low for API calls" : {},
+-    "Balance" : {
++    "Island top margin" : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Solde"
++            "value" : "灵动岛顶部边距"
+           }
+         }
+       }
+     },
+-    "DeepSeek API key not configured" : {},
+-    "Change to use an OpenAI-compatible proxy or local server. Use https, or http only for a server on this Mac." : {},
+-    "Server API key" : {},
+-    "Sent only to the base URL above. Your OpenAI API key is only ever sent to OpenAI." : {},
+-    "Swipe between tabs" : {},
+-    "Swipe two fingers left or right over the tab bar to move to the tab on that side. Swipes over the notch's content are unchanged." : {},
+-    "Back" : {
++    "Open the full notch when hovered" : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Retour"
++            "value" : "悬停时打开完整刘海"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "Skips revealing the closed notch first." : {
++      "localizations" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "뒤로"
++            "value" : "跳过先显示收起刘海的步骤。"
+           }
+-        },
++        }
++      }
++    },
++    "Close automatically after 3 seconds" : {
++      "localizations" : {
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "返回"
++            "value" : "3 秒后自动关闭"
+           }
+         }
+       }
+     },
+-    "Welcome to Atoll" : {
++    "No city found with that name." : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Bienvenue dans Atoll"
++            "value" : "未找到该名称的城市。"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "Showing weather for %@." : {
++      "localizations" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Atoll에 오신 것을 환영합니다"
++            "value" : "正在显示 %@ 的天气。"
+           }
+-        },
++        }
++      }
++    },
++    "Hide widgets during screen saver" : {
++      "localizations" : {
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "欢迎使用 Atoll"
++            "value" : "屏幕保护程序期间隐藏小组件"
+           }
+         }
+       }
+     },
+-    "Turn the notch into a home for what's happening on your Mac." : {
++    "Use a custom location" : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Faites de l'encoche le centre de tout ce qui se passe sur votre Mac."
++            "value" : "使用自定义位置"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "Show battery in Minimalistic UI" : {
++      "localizations" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "노치를 Mac에서 일어나는 모든 일을 한눈에 보는 공간으로 바꿔 보세요."
++            "value" : "在简约界面中显示电池"
+           }
+-        },
++        }
++      }
++    },
++    "Shows the expanded player as soon as the Mac locks, without changing the wallpaper. Click the album art to switch size." : {
++      "localizations" : {
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "让刘海成为 Mac 上一切动态的归属。"
++            "value" : "Mac 锁定时立即显示展开的播放器，不更改壁纸。点击专辑封面可切换大小。"
+           }
+         }
+       }
+     },
+-    "Timers, downloads, Focus, and charging, right in the notch." : {
++    "Colors the gauges in the circular layout and the icons in the inline layout." : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Minuteurs, téléchargements, concentration et recharge, directement dans l'encoche."
++            "value" : "为环形布局的仪表盘和内联布局的图标着色。"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "Weather uses this city instead of Location Services." : {
++      "localizations" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "타이머, 다운로드, 집중 모드, 충전 상태를 노치에서 바로 확인하세요."
++            "value" : "天气使用此城市，而非定位服务。"
+           }
+-        },
++        }
++      }
++    },
++    "Searching…" : {
++      "localizations" : {
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "计时器、下载、专注模式和充电状态，尽在刘海之中。"
++            "value" : "搜索中…"
+           }
+         }
+       }
+     },
+-    "See what's playing and control it without switching apps." : {
++    "Turn on Show battery indicator in Battery settings to use this." : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Voyez ce qui est en cours de lecture et contrôlez-le sans changer d'app."
++            "value" : "请在「电池」设置中开启「显示电池指示器」后使用。"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "Open player with large album art" : {
++      "localizations" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "앱을 전환하지 않고도 재생 중인 항목을 확인하고 제어하세요."
++            "value" : "使用大专辑封面打开播放器"
+           }
+-        },
++        }
++      }
++    },
++    "City" : {
++      "localizations" : {
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "无需切换应用即可查看并控制正在播放的内容。"
++            "value" : "城市"
+           }
+         }
+       }
+     },
+-    "Volume, brightness, and battery alerts that blend into the notch." : {
++    "Turn on Show battery in Minimalistic UI to use this." : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Des alertes de volume, de luminosité et de batterie intégrées à l'encoche."
++            "value" : "请开启「在简约界面中显示电池」后使用。"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "When the calendar has the Home tab to itself, turn this off to show only the day's events." : {
++      "localizations" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "노치에 자연스럽게 녹아드는 음량, 밝기, 배터리 알림."
++            "value" : "当日历独占主页标签页时，关闭此选项可仅显示当天事件。"
+           }
+-        },
++        }
++      }
++    },
++    "Show beside music player" : {
++      "localizations" : {
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "与刘海融为一体的音量、亮度和电池提示。"
++            "value" : "显示在音乐播放器旁"
+           }
+         }
+       }
+     },
+-    "Shelf & Clipboard" : {
++    "Timer name" : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Étagère et presse-papiers"
++            "value" : "计时器名称"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "Double-click to rename" : {
++      "localizations" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "선반 및 클립보드"
++            "value" : "双击重命名"
+           }
+-        },
++        }
++      }
++    },
++    "Turn this off to give the music player the whole Home tab. The calendar still appears there when the player is hidden." : {
++      "localizations" : {
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "文件架与剪贴板"
++            "value" : "关闭此选项可让音乐播放器占用整个主页标签页。播放器隐藏时，日历仍会显示在该处。"
+           }
+         }
+       }
+     },
+-    "Drop files on the notch and get back anything you copied." : {
++    "Show date picker" : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Déposez des fichiers sur l'encoche et retrouvez tout ce que vous avez copié."
++            "value" : "显示日期选择器"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "Return to Notch" : {
++      "localizations" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "파일을 노치에 놓고, 복사한 항목을 언제든 다시 꺼내 쓰세요."
++            "value" : "返回刘海"
+           }
+-        },
++        }
++      }
++    },
++    "Terminal is in a floating window" : {
++      "localizations" : {
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "将文件拖到刘海上，随时找回您复制过的内容。"
++            "value" : "终端位于浮动窗口中"
+           }
+         }
+       }
+     },
+-    "Step %lld of %lld" : {
++    "Show Window" : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Étape %1$lld sur %2$lld"
++            "value" : "显示窗口"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "Open to terminal while a command runs" : {
++      "localizations" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "%2$lld단계 중 %1$lld단계"
++            "value" : "命令运行时打开到终端"
+           }
+-        },
++        }
++      }
++    },
++    "The notch opens on the terminal while a command is running in it, until the command finishes or you switch to another tab." : {
++      "localizations" : {
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "第 %1$lld 步，共 %2$lld 步"
++            "value" : "终端中有命令运行时，刘海会自动打开到终端，直到命令完成或你切换到其他标签页。"
+           }
+         }
+       }
+     },
+-    "Each permission turns on one feature. Skip any you don't need and allow them later in System Settings." : {
++    "Open in floating window" : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Chaque autorisation active une fonctionnalité. Ignorez celles dont vous n'avez pas besoin et autorisez-les plus tard dans Réglages Système."
++            "value" : "在浮动窗口中打开"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "Mirroring Clock timers reads the system log, so macOS may ask for Developer Tools access." : {
++      "localizations" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "각 권한은 하나의 기능을 켭니다. 필요 없는 권한은 건너뛰고 나중에 시스템 설정에서 허용할 수 있습니다."
++            "value" : "镜像「时钟」计时器需要读取系统日志，因此 macOS 可能会请求开发者工具访问权限。"
+           }
+-        },
++        }
++      }
++    },
++    "Enter a DeepSeek API key." : {
++      "localizations" : {
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "每项权限对应一项功能。不需要的可以跳过，之后可在“系统设置”中允许。"
++            "value" : "输入 DeepSeek API 密钥。"
+           }
+         }
+       }
+     },
+-    "Replaces the system volume, brightness, and keyboard HUDs with Atoll's own." : {
++    "DeepSeek" : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Remplace les HUD système de volume, de luminosité et de clavier par ceux d'Atoll."
++            "value" : "DeepSeek"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "Custom model ID" : {
++      "localizations" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "시스템 음량, 밝기, 키보드 HUD를 Atoll의 HUD로 대체합니다."
++            "value" : "自定义模型 ID"
+           }
+-        },
++        }
++      }
++    },
++    "Save DeepSeek Key" : {
++      "localizations" : {
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "用 Atoll 自己的 HUD 替换系统的音量、亮度和键盘 HUD。"
++            "value" : "保存 DeepSeek 密钥"
+           }
+         }
+       }
+     },
+-    "Shows your upcoming events and reminders. Your data is never shared." : {
++    "No balance reported" : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Affiche vos prochains événements et rappels. Vos données ne sont jamais partagées."
++            "value" : "未报告余额"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "Topped up %@" : {
++      "localizations" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "다가오는 일정과 미리 알림을 표시합니다. 데이터는 절대 공유되지 않습니다."
++            "value" : "已充值 %@"
+           }
+-        },
++        }
++      }
++    },
++    "Reads the system log while AirPods are connected, so macOS may ask for Developer Tools access." : {
++      "localizations" : {
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "显示即将到来的日程和提醒事项。您的数据绝不会被共享。"
++            "value" : "AirPods 连接时会读取系统日志，因此 macOS 可能会请求开发者工具访问权限。"
+           }
+         }
+       }
+     },
+-    "Powers the mirror so you can check your look. Nothing is recorded or stored." : {
++    "DeepSeek request failed. Check the saved API key." : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Alimente le miroir pour vérifier votre apparence. Rien n'est enregistré ni conservé."
++            "value" : "DeepSeek 请求失败。请检查保存的 API 密钥。"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "Sent instead of the model picked above, for example a model name on your own server." : {
++      "localizations" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "거울 기능으로 모습을 확인할 수 있습니다. 아무것도 녹화하거나 저장하지 않습니다."
++            "value" : "代替上方选择的模型发送，例如你自有服务器上的模型名称。"
+           }
+-        },
++        }
++      }
++    },
++    "Optional" : {
++      "localizations" : {
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "用于镜像功能，方便您查看仪容。不会录制或存储任何内容。"
++            "value" : "可选"
+           }
+         }
+       }
+     },
+-    "Allowed" : {
++    "Unable to store the DeepSeek key (Keychain status %d)." : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Autorisé"
++            "value" : "无法保存 DeepSeek 密钥（钥匙串状态 %d）。"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "Change to use an OpenAI-compatible proxy or local server. The API key is optional for other servers." : {
++      "localizations" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "허용됨"
++            "value" : "更改地址以使用 OpenAI 兼容代理或本地服务器。其他服务器的 API 密钥可选。"
+           }
+-        },
++        }
++      }
++    },
++    "Already on in System Settings? Remove Atoll from the Accessibility list with the − button, then add it again." : {
++      "localizations" : {
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "已允许"
++            "value" : "系统设置中已开启？请用 − 按钮从辅助功能列表中移除 Atoll，然后重新添加。"
+           }
+         }
+       }
+     },
+-    "Allow…" : {
++    "Granted %@" : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Autoriser…"
++            "value" : "已授予 %@"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "Shows your prepaid DeepSeek balance and warns when it is too low for API calls. The key is stored in the macOS Keychain." : {
++      "localizations" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "허용…"
++            "value" : "显示你的 DeepSeek 预付费余额，并在余额过低无法调用 API 时发出警告。密钥保存在 macOS 钥匙串中。"
+           }
+-        },
++        }
++      }
++    },
++    "DeepSeek returned an invalid response" : {
++      "localizations" : {
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "允许…"
++            "value" : "DeepSeek 返回了无效响应"
+           }
+         }
+       }
+     },
+-    "Choose a Layout" : {
++    "Balance too low for API calls" : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Choisissez une disposition"
++            "value" : "余额过低，无法调用 API"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "Balance" : {
++      "localizations" : {
++        "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "레이아웃 선택"
++            "value" : "Solde"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "选择布局"
++            "value" : "余额"
+           }
+         }
+       }
+     },
+-    "You can switch any time in Settings." : {
++    "DeepSeek API key not configured" : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Vous pouvez changer à tout moment dans les réglages."
++            "value" : "未配置 DeepSeek API 密钥"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "Change to use an OpenAI-compatible proxy or local server. Use https, or http only for a server on this Mac." : {
++      "localizations" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "설정에서 언제든지 변경할 수 있습니다."
++            "value" : "更改地址以使用 OpenAI 兼容代理或本地服务器。请使用 https，仅本机服务器可使用 http。"
+           }
+-        },
++        }
++      }
++    },
++    "Server API key" : {
++      "localizations" : {
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "您可以随时在设置中切换。"
++            "value" : "服务器 API 密钥"
+           }
+         }
+       }
+     },
+-    "Minimalistic" : {
++    "Sent only to the base URL above. Your OpenAI API key is only ever sent to OpenAI." : {
+       "localizations" : {
+-        "fr" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Minimaliste"
++            "value" : "仅发送到上方的 Base URL。你的 OpenAI API 密钥只会发送给 OpenAI。"
+           }
+-        },
+-        "ko" : {
++        }
++      }
++    },
++    "Swipe between tabs" : {
++      "localizations" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "미니멀"
++            "value" : "轻扫切换标签"
+           }
+-        },
++        }
++      }
++    },
++    "Swipe two fingers left or right over the tab bar to move to the tab on that side. Swipes over the notch's content are unchanged." : {
++      "localizations" : {
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "极简"
++            "value" : "在标签栏上用双指左右轻扫，可切换到相邻标签。刘海内容区域上的轻扫操作保持不变。"
+           }
+         }
+       }
+     },
+-    "Every feature: tabs, shelf, calendar, widgets, and more." : {
++    "Back" : {
+       "localizations" : {
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Toutes les fonctionnalités : onglets, étagère, calendrier, widgets et plus encore."
++            "value" : "Retour"
+           }
+         },
+         "ko" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "탭, 선반, 캘린더, 위젯 등 모든 기능."
++            "value" : "뒤로"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "全部功能：标签页、文件架、日历、小组件等。"
++            "value" : "返回"
+           }
+         }
+       }
+     },
+-    "Just media and HUDs, with simpler animations." : {
++    "Welcome to Atoll" : {
+       "localizations" : {
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Uniquement les médias et les HUD, avec des animations plus simples."
++            "value" : "Bienvenue dans Atoll"
+           }
+         },
+         "ko" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "미디어와 HUD만, 더 단순한 애니메이션으로."
++            "value" : "Atoll에 오신 것을 환영합니다"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "仅保留媒体和 HUD，动画更简洁。"
++            "value" : "欢迎使用 Atoll"
+           }
+         }
+       }
+     },
+-    "Full battery" : {
++    "Turn the notch into a home for what's happening on your Mac." : {
+       "localizations" : {
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Batterie pleine"
++            "value" : "Faites de l'encoche le centre de tout ce qui se passe sur votre Mac."
+           }
+         },
+         "ko" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "충전 완료"
+-          }
+-        },
+-        "nl" : {
+-          "stringUnit" : {
+-            "state" : "translated",
+-            "value" : "Volledige batterij"
++            "value" : "노치를 Mac에서 일어나는 모든 일을 한눈에 보는 공간으로 바꿔 보세요."
+           }
+         },
+-        "ru" : {
++        "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Полный заряд"
++            "value" : "让刘海成为 Mac 上一切动态的归属。"
+           }
+-        },
+-        "th" : {
++        }
++      }
++    },
++    "Timers, downloads, Focus, and charging, right in the notch." : {
++      "localizations" : {
++        "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "แบตเตอรี่เต็ม"
++            "value" : "Minuteurs, téléchargements, concentration et recharge, directement dans l'encoche."
+           }
+         },
+-        "tr" : {
++        "ko" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Tam Pil"
++            "value" : "타이머, 다운로드, 집중 모드, 충전 상태를 노치에서 바로 확인하세요."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "满电量"
+-          }
+-        },
+-        "zh-Hant" : {
+-          "stringUnit" : {
+-            "state" : "translated",
+-            "value" : "滿電量"
++            "value" : "计时器、下载、专注模式和充电状态，尽在刘海之中。"
+           }
+         }
+       }
+     },
+-    "HUD tests" : {
++    "See what's playing and control it without switching apps." : {
+       "localizations" : {
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Tests des indicateurs"
++            "value" : "Voyez ce qui est en cours de lecture et contrôlez-le sans changer d'app."
+           }
+         },
+         "ko" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "HUD 테스트"
++            "value" : "앱을 전환하지 않고도 재생 중인 항목을 확인하고 제어하세요."
+           }
+         },
+-        "nl" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "无需切换应用即可查看并控制正在播放的内容。"
++          }
++        }
++      }
++    },
++    "Volume, brightness, and battery alerts that blend into the notch." : {
++      "localizations" : {
++        "fr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Des alertes de volume, de luminosité et de batterie intégrées à l'encoche."
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "노치에 자연스럽게 녹아드는 음량, 밝기, 배터리 알림."
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "与刘海融为一体的音量、亮度和电池提示。"
++          }
++        }
++      }
++    },
++    "Shelf & Clipboard" : {
++      "localizations" : {
++        "fr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Étagère et presse-papiers"
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "선반 및 클립보드"
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "文件架与剪贴板"
++          }
++        }
++      }
++    },
++    "Drop files on the notch and get back anything you copied." : {
++      "localizations" : {
++        "fr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Déposez des fichiers sur l'encoche et retrouvez tout ce que vous avez copié."
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "파일을 노치에 놓고, 복사한 항목을 언제든 다시 꺼내 쓰세요."
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "将文件拖到刘海上，随时找回您复制过的内容。"
++          }
++        }
++      }
++    },
++    "Step %lld of %lld" : {
++      "localizations" : {
++        "fr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Étape %1$lld sur %2$lld"
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "%2$lld단계 중 %1$lld단계"
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "第 %1$lld 步，共 %2$lld 步"
++          }
++        }
++      }
++    },
++    "Each permission turns on one feature. Skip any you don't need and allow them later in System Settings." : {
++      "localizations" : {
++        "fr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Chaque autorisation active une fonctionnalité. Ignorez celles dont vous n'avez pas besoin et autorisez-les plus tard dans Réglages Système."
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "각 권한은 하나의 기능을 켭니다. 필요 없는 권한은 건너뛰고 나중에 시스템 설정에서 허용할 수 있습니다."
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "每项权限对应一项功能。不需要的可以跳过，之后可在“系统设置”中允许。"
++          }
++        }
++      }
++    },
++    "Replaces the system volume, brightness, and keyboard HUDs with Atoll's own." : {
++      "localizations" : {
++        "fr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Remplace les HUD système de volume, de luminosité et de clavier par ceux d'Atoll."
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "시스템 음량, 밝기, 키보드 HUD를 Atoll의 HUD로 대체합니다."
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "用 Atoll 自己的 HUD 替换系统的音量、亮度和键盘 HUD。"
++          }
++        }
++      }
++    },
++    "Shows your upcoming events and reminders. Your data is never shared." : {
++      "localizations" : {
++        "fr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Affiche vos prochains événements et rappels. Vos données ne sont jamais partagées."
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "다가오는 일정과 미리 알림을 표시합니다. 데이터는 절대 공유되지 않습니다."
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "显示即将到来的日程和提醒事项。您的数据绝不会被共享。"
++          }
++        }
++      }
++    },
++    "Powers the mirror so you can check your look. Nothing is recorded or stored." : {
++      "localizations" : {
++        "fr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Alimente le miroir pour vérifier votre apparence. Rien n'est enregistré ni conservé."
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "거울 기능으로 모습을 확인할 수 있습니다. 아무것도 녹화하거나 저장하지 않습니다."
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "用于镜像功能，方便您查看仪容。不会录制或存储任何内容。"
++          }
++        }
++      }
++    },
++    "Allowed" : {
++      "localizations" : {
++        "fr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Autorisé"
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "허용됨"
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "已允许"
++          }
++        }
++      }
++    },
++    "Allow…" : {
++      "localizations" : {
++        "fr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Autoriser…"
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "허용…"
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "允许…"
++          }
++        }
++      }
++    },
++    "Choose a Layout" : {
++      "localizations" : {
++        "fr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Choisissez une disposition"
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "레이아웃 선택"
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "选择布局"
++          }
++        }
++      }
++    },
++    "You can switch any time in Settings." : {
++      "localizations" : {
++        "fr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Vous pouvez changer à tout moment dans les réglages."
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "설정에서 언제든지 변경할 수 있습니다."
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "您可以随时在设置中切换。"
++          }
++        }
++      }
++    },
++    "Minimalistic" : {
++      "localizations" : {
++        "fr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Minimaliste"
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "미니멀"
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "极简"
++          }
++        }
++      }
++    },
++    "Every feature: tabs, shelf, calendar, widgets, and more." : {
++      "localizations" : {
++        "fr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Toutes les fonctionnalités : onglets, étagère, calendrier, widgets et plus encore."
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "탭, 선반, 캘린더, 위젯 등 모든 기능."
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "全部功能：标签页、文件架、日历、小组件等。"
++          }
++        }
++      }
++    },
++    "Just media and HUDs, with simpler animations." : {
++      "localizations" : {
++        "fr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Uniquement les médias et les HUD, avec des animations plus simples."
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "미디어와 HUD만, 더 단순한 애니메이션으로."
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "仅保留媒体和 HUD，动画更简洁。"
++          }
++        }
++      }
++    },
++    "Full battery" : {
++      "localizations" : {
++        "fr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Batterie pleine"
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "충전 완료"
++          }
++        },
++        "nl" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Volledige batterij"
++          }
++        },
++        "ru" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Полный заряд"
++          }
++        },
++        "th" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "แบตเตอรี่เต็ม"
++          }
++        },
++        "tr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Tam Pil"
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "满电量"
++          }
++        },
++        "zh-Hant" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "滿電量"
++          }
++        }
++      }
++    },
++    "HUD tests" : {
++      "localizations" : {
++        "fr" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Tests des indicateurs"
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "HUD 테스트"
++          }
++        },
++        "nl" : {
+           "stringUnit" : {
+             "state" : "translated",
+             "value" : "HUD-tests"
+@@ -96963,8 +99422,26 @@
+         }
+       }
+     },
+-    "Sneak peek" : {},
+-    "External display integrations" : {},
++    "Sneak peek" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "速览"
++          }
++        }
++      }
++    },
++    "External display integrations" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "外接显示器集成"
++          }
++        }
++      }
++    },
+     "AI assistant" : {
+       "localizations" : {
+         "fr" : {
+@@ -97030,6 +99507,12 @@
+             "state" : "translated",
+             "value" : "앱별 음량"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "应用音量"
++          }
+         }
+       }
+     },
+@@ -98023,7 +100506,16 @@
+         }
+       }
+     },
+-    "Tab bar" : {},
++    "Tab bar" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "标签栏"
++          }
++        }
++      }
++    },
+     "Notch height" : {
+       "localizations" : {
+         "de" : {
+@@ -98107,6 +100599,12 @@
+             "state" : "translated",
+             "value" : "New API 계정"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "New API 账户"
++          }
+         }
+       }
+     },
+@@ -98411,6 +100909,12 @@
+             "state" : "translated",
+             "value" : "확장 프로그램 받기"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "获取扩展"
++          }
+         }
+       }
+     },
+@@ -98960,7 +101464,16 @@
+         }
+       }
+     },
+-    "Tint player with album art colors" : {},
++    "Tint player with album art colors" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "使用专辑封面颜色为播放器着色"
++          }
++        }
++      }
++    },
+     "Third-party calendar integration" : {
+       "localizations" : {
+         "fr" : {
+@@ -99239,7 +101752,16 @@
+         }
+       }
+     },
+-    "Settings backup" : {},
++    "Settings backup" : {
++      "localizations" : {
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "设置备份"
++          }
++        }
++      }
++    },
+     "Music visualizer" : {
+       "localizations" : {
+         "fr" : {
+@@ -100471,6 +102993,12 @@
+             "state" : "translated",
+             "value" : "Source du presse-papiers"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "剪贴板来源"
++          }
+         }
+       }
+     },
+@@ -100481,6 +103009,12 @@
+             "state" : "translated",
+             "value" : "%@ connecté, %@"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "%@ 已连接，%@"
++          }
+         }
+       }
+     },
+@@ -100491,6 +103025,12 @@
+             "state" : "translated",
+             "value" : "Un élément avec le même identifiant existe déjà."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "已存在具有相同标识符的项目。"
++          }
+         }
+       }
+     },
+@@ -100501,6 +103041,12 @@
+             "state" : "translated",
+             "value" : "Atoll a atteint sa limite de contenus d'extensions simultanés."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Atoll 已达到同时显示扩展内容的上限。"
++          }
+         }
+       }
+     },
+@@ -100511,6 +103057,12 @@
+             "state" : "translated",
+             "value" : "Authentification requise"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "需要身份验证"
++          }
+         }
+       }
+     },
+@@ -100521,6 +103073,12 @@
+             "state" : "translated",
+             "value" : "Les indicateurs de BetterDisplay passeront par le style d'indicateur actif d'Atoll. La luminosité passe toujours par Atoll ; le volume aussi quand l'écoute du volume externe est activée ci-dessous. Vérifiez que l'intégration OSD de BetterDisplay est activée dans Réglages › Application › Integration."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "BetterDisplay 的 OSD 事件将通过 Atoll 当前的 HUD 样式显示。亮度始终会被路由；开启下方「外部音量控制监听」时也会路由音量。请确保已在 BetterDisplay 的「设置 › 应用 › 集成」中启用 OSD 集成。"
++          }
+         }
+       }
+     },
+@@ -100531,6 +103089,12 @@
+             "state" : "translated",
+             "value" : "BetterDisplay est installé mais ne tourne pas. Lancez BetterDisplay pour activer l'intégration."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "已安装 BetterDisplay，但当前未运行。启动 BetterDisplay 以启用集成。"
++          }
+         }
+       }
+     },
+@@ -100541,6 +103105,12 @@
+             "state" : "translated",
+             "value" : "Pont"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "桥接"
++          }
+         }
+       }
+     },
+@@ -100551,6 +103121,12 @@
+             "state" : "translated",
+             "value" : "Accès à la caméra refusé"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "相机访问被拒绝"
++          }
+         }
+       }
+     },
+@@ -100561,6 +103137,12 @@
+             "state" : "translated",
+             "value" : "Échec de la configuration de la caméra : %@"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "相机配置失败：%@"
++          }
+         }
+       }
+     },
+@@ -100571,6 +103153,12 @@
+             "state" : "translated",
+             "value" : "Capturer tout l'écran"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "捕获全屏"
++          }
+         }
+       }
+     },
+@@ -100581,6 +103169,12 @@
+             "state" : "translated",
+             "value" : "Paiement"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "结账"
++          }
+         }
+       }
+     },
+@@ -100591,6 +103185,12 @@
+             "state" : "translated",
+             "value" : "Clé d'API Claude"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Claude API 密钥"
++          }
+         }
+       }
+     },
+@@ -100601,6 +103201,12 @@
+             "state" : "translated",
+             "value" : "Terminé"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "已完成"
++          }
+         }
+       }
+     },
+@@ -100611,6 +103217,12 @@
+             "state" : "translated",
+             "value" : "Connecté au socket DDC de Lunar. Les réglages de luminosité et de contraste s'affichent dans l'indicateur d'Atoll ; le volume aussi quand l'écoute du volume externe est activée ci-dessous."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "已连接到 Lunar 的 DDC 套接字。亮度和对比度调整会通过 Atoll 的 HUD 显示；开启下方「外部音量控制监听」后也会显示音量。"
++          }
+         }
+       }
+     },
+@@ -100621,6 +103233,12 @@
+             "state" : "translated",
+             "value" : "Modèles Cursor"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Cursor 模型"
++          }
+         }
+       }
+     },
+@@ -100631,6 +103249,12 @@
+             "state" : "translated",
+             "value" : "Minuteur de démo"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "演示计时器"
++          }
+         }
+       }
+     },
+@@ -100641,6 +103265,12 @@
+             "state" : "translated",
+             "value" : "Le descripteur contient un contenu non pris en charge à cet endroit."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "描述符包含此界面不支持的内容。"
++          }
+         }
+       }
+     },
+@@ -100651,6 +103281,12 @@
+             "state" : "translated",
+             "value" : "Échec de la validation du descripteur : %@."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "描述符验证失败：%@。"
++          }
+         }
+       }
+     },
+@@ -100661,6 +103297,12 @@
+             "state" : "translated",
+             "value" : "Revue de design"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "设计评审"
++          }
+         }
+       }
+     },
+@@ -100671,6 +103313,12 @@
+             "state" : "translated",
+             "value" : "Téléchargement de la mise à jour…"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "正在下载更新…"
++          }
+         }
+       }
+     },
+@@ -100681,6 +103329,12 @@
+             "state" : "translated",
+             "value" : "Faites glisser les aperçus pour régler la position verticale. Une valeur positive monte le panneau, une valeur négative le descend. Les curseurs de largeur ci-dessous dimensionnent les widgets multimédia et minuteur : le panneau multimédia peut être plus large ou plus étroit que par défaut, le minuteur ne dépasse pas sa largeur par défaut. Les changements s'appliquent tout de suite quand les widgets sont visibles."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "拖动预览以调整垂直位置。正值向上移动面板，负值向下移动。使用下方的宽度滑块调整媒体和计时器小组件的尺寸——媒体面板可比默认更宽或更窄，而计时器最宽为默认宽度。小组件可见时更改即时生效。"
++          }
+         }
+       }
+     },
+@@ -100691,6 +103345,12 @@
+             "state" : "translated",
+             "value" : "Conduite"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "驾驶"
++          }
+         }
+       }
+     },
+@@ -100701,6 +103361,12 @@
+             "state" : "translated",
+             "value" : "Saisissez un nom pour ce compte."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "请输入此账户的名称。"
++          }
+         }
+       }
+     },
+@@ -100711,6 +103377,12 @@
+             "state" : "translated",
+             "value" : "Saisissez une URL New API valide, avec http:// ou https://."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "请输入有效的 New API URL，包含 http:// 或 https://。"
++          }
+         }
+       }
+     },
+@@ -100721,6 +103393,12 @@
+             "state" : "translated",
+             "value" : "Saisissez une clé d'API pour ce compte."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "请输入此账户的 API 密钥。"
++          }
+         }
+       }
+     },
+@@ -100731,6 +103409,12 @@
+             "state" : "translated",
+             "value" : "Saisissez votre clé d'API Claude"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "输入你的 Claude API 密钥"
++          }
+         }
+       }
+     },
+@@ -100741,6 +103425,12 @@
+             "state" : "translated",
+             "value" : "Saisissez votre clé d'API Gemini"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "输入你的 Gemini API 密钥"
++          }
+         }
+       }
+     },
+@@ -100751,6 +103441,12 @@
+             "state" : "translated",
+             "value" : "Saisissez votre clé d'API Groq"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "输入你的 Groq API 密钥"
++          }
+         }
+       }
+     },
+@@ -100761,6 +103457,12 @@
+             "state" : "translated",
+             "value" : "Saisissez votre clé d'API OpenAI"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "输入你的 OpenAI API 密钥"
++          }
+         }
+       }
+     },
+@@ -100771,6 +103473,12 @@
+             "state" : "translated",
+             "value" : "Coût estimé au tarif de l'API d'après les jetons comptés localement (lectures et écritures en cache au tarif cache du fournisseur), et non votre facture d'abonnement."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "根据本地 Token 数量估算的 API 等效费用（缓存读取和写入按提供商的缓存费率计价），并非你的订阅账单。"
++          }
+         }
+       }
+     },
+@@ -100781,6 +103489,12 @@
+             "state" : "translated",
+             "value" : "Coût estimé au tarif de l'API d'après les jetons comptés localement (et non votre facture d'abonnement). Certains modèles utilisés n'ont pas de tarif exploitable : le chiffre est partiel ou indisponible."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "根据本地 Token 数量估算的 API 等效费用（并非你的订阅账单）。部分所用模型没有可用定价，因此此数值可能不完整或不可用。"
++          }
+         }
+       }
+     },
+@@ -100791,6 +103505,12 @@
+             "state" : "translated",
+             "value" : "Les extensions sont actuellement désactivées dans Atoll."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Atoll 中的扩展功能当前已禁用。"
++          }
+         }
+       }
+     },
+@@ -100801,6 +103521,12 @@
+             "state" : "translated",
+             "value" : "Extraire"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "提取"
++          }
+         }
+       }
+     },
+@@ -100811,6 +103537,12 @@
+             "state" : "translated",
+             "value" : "Extraction de la mise à jour…"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "正在解压更新…"
++          }
+         }
+       }
+     },
+@@ -100821,6 +103553,12 @@
+             "state" : "translated",
+             "value" : "Échec de la conversion du format d'image"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "图片格式转换失败"
++          }
+         }
+       }
+     },
+@@ -100831,6 +103569,12 @@
+             "state" : "translated",
+             "value" : "Échec de la création du PDF à partir des images"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "无法从图片创建 PDF"
++          }
+         }
+       }
+     },
+@@ -100841,6 +103585,12 @@
+             "state" : "translated",
+             "value" : "Échec du décodage des données"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "数据解码失败"
++          }
+         }
+       }
+     },
+@@ -100851,6 +103601,12 @@
+             "state" : "translated",
+             "value" : "Échec du téléchargement de l'animation"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "动画下载失败"
++          }
+         }
+       }
+     },
+@@ -100861,6 +103617,12 @@
+             "state" : "translated",
+             "value" : "Échec de l'encodage des données"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "数据编码失败"
++          }
+         }
+       }
+     },
+@@ -100871,6 +103633,12 @@
+             "state" : "translated",
+             "value" : "Échec de la suppression de l'arrière-plan de l'image"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "图片背景移除失败"
++          }
+         }
+       }
+     },
+@@ -100881,6 +103649,12 @@
+             "state" : "translated",
+             "value" : "Échec de l'enregistrement du fichier traité"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "处理后的文件保存失败"
++          }
+         }
+       }
+     },
+@@ -100891,6 +103665,12 @@
+             "state" : "translated",
+             "value" : "Forme"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "健身"
++          }
+         }
+       }
+     },
+@@ -100901,6 +103681,12 @@
+             "state" : "translated",
+             "value" : "Mode Concentration"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "专注模式"
++          }
+         }
+       }
+     },
+@@ -100911,6 +103697,12 @@
+             "state" : "translated",
+             "value" : "Concentration inactive"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "专注未开启"
++          }
+         }
+       }
+     },
+@@ -100921,6 +103713,12 @@
+             "state" : "translated",
+             "value" : "Jeu"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "游戏"
++          }
+         }
+       }
+     },
+@@ -100931,6 +103729,12 @@
+             "state" : "translated",
+             "value" : "Obtenez votre clé d'API dans la console Anthropic"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "从 Anthropic Console 获取 API 密钥"
++          }
+         }
+       }
+     },
+@@ -100941,6 +103745,12 @@
+             "state" : "translated",
+             "value" : "Obtenez votre clé d'API dans Google AI Studio"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "从 Google AI Studio 获取 API 密钥"
++          }
+         }
+       }
+     },
+@@ -100951,6 +103761,12 @@
+             "state" : "translated",
+             "value" : "Obtenez votre clé d'API dans la console Groq"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "从 Groq Console 获取 API 密钥"
++          }
+         }
+       }
+     },
+@@ -100961,6 +103777,12 @@
+             "state" : "translated",
+             "value" : "Obtenez votre clé d'API sur la plateforme OpenAI"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "从 OpenAI Platform 获取 API 密钥"
++          }
+         }
+       }
+     },
+@@ -100971,6 +103793,12 @@
+             "state" : "translated",
+             "value" : "Accordé"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "已授予"
++          }
+         }
+       }
+     },
+@@ -100981,6 +103809,12 @@
+             "state" : "translated",
+             "value" : "Clé d'API Groq"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Groq API 密钥"
++          }
+         }
+       }
+     },
+@@ -100991,6 +103825,12 @@
+             "state" : "translated",
+             "value" : "Erreur HTTP : %lld"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "HTTP 错误：%lld"
++          }
+         }
+       }
+     },
+@@ -101001,6 +103841,12 @@
+             "state" : "translated",
+             "value" : "Partage de connexion"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "热点"
++          }
+         }
+       }
+     },
+@@ -101011,6 +103857,12 @@
+             "state" : "translated",
+             "value" : "Installer"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "安装"
++          }
+         }
+       }
+     },
+@@ -101021,6 +103873,12 @@
+             "state" : "translated",
+             "value" : "Installez [BetterDisplay](https://betterdisplay.pro) pour régler la luminosité de l'écran externe (et, au choix, le volume) depuis l'indicateur d'Atoll."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "安装 [BetterDisplay](https://betterdisplay.pro)，即可通过 Atoll 的 HUD 控制外接显示器亮度（及可选音量）。"
++          }
+         }
+       }
+     },
+@@ -101031,6 +103889,12 @@
+             "state" : "translated",
+             "value" : "Installez [Lunar](https://lunar.fyi) pour régler la luminosité, le contraste et, au choix, le volume de l'écran externe depuis l'indicateur d'Atoll, par DDC."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "安装 [Lunar](https://lunar.fyi)，即可通过 DDC 使用 Atoll 的 HUD 控制外接显示器亮度、对比度及可选音量。"
++          }
+         }
+       }
+     },
+@@ -101041,6 +103905,12 @@
+             "state" : "translated",
+             "value" : "Destinataire LocalSend non valide"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "无效的 LocalSend 目标"
++          }
+         }
+       }
+     },
+@@ -101051,6 +103921,12 @@
+             "state" : "translated",
+             "value" : "Fichier JSON Lottie non valide"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "无效的 Lottie JSON 格式"
++          }
+         }
+       }
+     },
+@@ -101061,6 +103937,12 @@
+             "state" : "translated",
+             "value" : "URL New API non valide"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "无效的 New API URL"
++          }
+         }
+       }
+     },
+@@ -101071,6 +103953,12 @@
+             "state" : "translated",
+             "value" : "URL de requête New API non valide"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "无效的 New API 请求 URL"
++          }
+         }
+       }
+     },
+@@ -101081,6 +103969,12 @@
+             "state" : "translated",
+             "value" : "URL non valide"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "无效的 URL"
++          }
+         }
+       }
+     },
+@@ -101091,6 +103985,12 @@
+             "state" : "translated",
+             "value" : "Réponse non valide"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "无效响应"
++          }
+         }
+       }
+     },
+@@ -101101,6 +104001,12 @@
+             "state" : "translated",
+             "value" : "Réponse non valide de l'appareil LocalSend"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "LocalSend 对端返回了无效响应"
++          }
+         }
+       }
+     },
+@@ -101111,6 +104017,12 @@
+             "state" : "translated",
+             "value" : "Dernière activité"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "上次活动"
++          }
+         }
+       }
+     },
+@@ -101121,6 +104033,12 @@
+             "state" : "translated",
+             "value" : "Chargement des paroles…"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "正在加载歌词..."
++          }
+         }
+       }
+     },
+@@ -101131,6 +104049,12 @@
+             "state" : "translated",
+             "value" : "Point d'accès local"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "本地端点"
++          }
+         }
+       }
+     },
+@@ -101141,6 +104065,12 @@
+             "state" : "translated",
+             "value" : "Erreur de l'appareil LocalSend (%lld)"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "LocalSend 对端错误（%lld）"
++          }
+         }
+       }
+     },
+@@ -101151,6 +104081,12 @@
+             "state" : "translated",
+             "value" : "Erreur de l'appareil LocalSend (%lld) : %@"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "LocalSend 对端错误（%lld）：%@"
++          }
+         }
+       }
+     },
+@@ -101161,6 +104097,12 @@
+             "state" : "translated",
+             "value" : "Soutenez-nous"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "支持我们"
++          }
+         }
+       }
+     },
+@@ -101171,6 +104113,12 @@
+             "state" : "translated",
+             "value" : "Lunar est installé mais ne tourne pas. Lancez Lunar pour activer l'intégration."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "已安装 Lunar，但当前未运行。启动 Lunar 以启用集成。"
++          }
+         }
+       }
+     },
+@@ -101181,6 +104129,12 @@
+             "state" : "translated",
+             "value" : "Lunar tourne mais la connexion n'est pas encore établie. Elle se fera automatiquement."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Lunar 正在运行，但尚未建立套接字连接，稍后将自动连接。"
++          }
+         }
+       }
+     },
+@@ -101191,6 +104145,12 @@
+             "state" : "translated",
+             "value" : "Pleine conscience"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "正念"
++          }
+         }
+       }
+     },
+@@ -101201,6 +104161,12 @@
+             "state" : "translated",
+             "value" : "Nouveau"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "新建"
++          }
+         }
+       }
+     },
+@@ -101211,6 +104177,12 @@
+             "state" : "translated",
+             "value" : "Échec de la requête New API"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "New API 请求失败"
++          }
+         }
+       }
+     },
+@@ -101221,6 +104193,12 @@
+             "state" : "translated",
+             "value" : "New API a renvoyé une réponse non valide"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "New API 返回了无效响应"
++          }
+         }
+       }
+     },
+@@ -101231,6 +104209,12 @@
+             "state" : "translated",
+             "value" : "New API a renvoyé une réponse d'échec"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "New API 返回了不成功的响应"
++          }
+         }
+       }
+     },
+@@ -101241,6 +104225,12 @@
+             "state" : "translated",
+             "value" : "Aucun appareil LocalSend choisi"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "未选择 LocalSend 设备"
++          }
+         }
+       }
+     },
+@@ -101251,6 +104241,12 @@
+             "state" : "translated",
+             "value" : "Aucune caméra disponible"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "没有可用的相机设备"
++          }
+         }
+       }
+     },
+@@ -101261,6 +104257,12 @@
+             "state" : "translated",
+             "value" : "Aucune image fournie"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "未提供图片"
++          }
+         }
+       }
+     },
+@@ -101271,6 +104273,12 @@
+             "state" : "translated",
+             "value" : "Pas de paroles pour ce morceau"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "此曲目没有歌词"
++          }
+         }
+       }
+     },
+@@ -101281,6 +104289,12 @@
+             "state" : "translated",
+             "value" : "Aucune parole trouvée"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "未找到歌词"
++          }
+         }
+       }
+     },
+@@ -101291,6 +104305,12 @@
+             "state" : "translated",
+             "value" : "Aucun fichier ni texte transférable"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "未找到可传输的文件或文本"
++          }
+         }
+       }
+     },
+@@ -101301,6 +104321,12 @@
+             "state" : "translated",
+             "value" : "Aucun secret TOTP Spotify valide trouvé."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "未找到有效的 Spotify TOTP 密钥。"
++          }
+         }
+       }
+     },
+@@ -101311,6 +104337,12 @@
+             "state" : "translated",
+             "value" : "Non détecté"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "未检测到"
++          }
+         }
+       }
+     },
+@@ -101321,6 +104353,12 @@
+             "state" : "translated",
+             "value" : "Ne tourne pas"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "未运行"
++          }
+         }
+       }
+     },
+@@ -101331,6 +104369,12 @@
+             "state" : "translated",
+             "value" : "Point d'accès Ollama ou API compatible"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Ollama 或兼容的 API 端点"
++          }
+         }
+       }
+     },
+@@ -101341,6 +104385,12 @@
+             "state" : "translated",
+             "value" : "Seuls les fichiers .json sont acceptés"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "仅支持 .json 文件"
++          }
+         }
+       }
+     },
+@@ -101351,6 +104401,12 @@
+             "state" : "translated",
+             "value" : "Clé d'API OpenAI"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "OpenAI API 密钥"
++          }
+         }
+       }
+     },
+@@ -101361,6 +104417,12 @@
+             "state" : "translated",
+             "value" : "Autres modèles"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "其他模型"
++          }
+         }
+       }
+     },
+@@ -101371,6 +104433,12 @@
+             "state" : "translated",
+             "value" : "Partiellement nuageux"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "多云"
++          }
+         }
+       }
+     },
+@@ -101381,6 +104449,12 @@
+             "state" : "translated",
+             "value" : "Payer le loyer"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "交房租"
++          }
+         }
+       }
+     },
+@@ -101391,6 +104465,12 @@
+             "state" : "translated",
+             "value" : "Personnel"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "个人"
++          }
+         }
+       }
+     },
+@@ -101401,6 +104481,12 @@
+             "state" : "translated",
+             "value" : "Lancez un peu de musique"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "放点音乐吧，宝贝"
++          }
+         }
+       }
+     },
+@@ -101411,6 +104497,12 @@
+             "state" : "translated",
+             "value" : "Lecture"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "阅读"
++          }
+         }
+       }
+     },
+@@ -101421,6 +104513,12 @@
+             "state" : "translated",
+             "value" : "Moins d'interr."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "减少打断"
++          }
+         }
+       }
+     },
+@@ -101431,6 +104529,12 @@
+             "state" : "translated",
+             "value" : "Requêtes"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "请求"
++          }
+         }
+       }
+     },
+@@ -101441,6 +104545,12 @@
+             "state" : "translated",
+             "value" : "Choisir une fenêtre"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "选择窗口"
++          }
+         }
+       }
+     },
+@@ -101451,6 +104561,12 @@
+             "state" : "translated",
+             "value" : "Choisir une zone"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "选择区域"
++          }
+         }
+       }
+     },
+@@ -101461,6 +104577,12 @@
+             "state" : "translated",
+             "value" : "Session"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "会话"
++          }
+         }
+       }
+     },
+@@ -101471,6 +104593,12 @@
+             "state" : "translated",
+             "value" : "Afficher les paroles ici"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "在此显示歌词"
++          }
+         }
+       }
+     },
+@@ -101481,6 +104609,12 @@
+             "state" : "translated",
+             "value" : "Sommeil"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "睡眠"
++          }
+         }
+       }
+     },
+@@ -101491,6 +104625,12 @@
+             "state" : "translated",
+             "value" : "Spotify n'a pas renvoyé de jeton d'accès utilisable."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Spotify 未返回可用的访问令牌。"
++          }
+         }
+       }
+     },
+@@ -101501,6 +104641,12 @@
+             "state" : "translated",
+             "value" : "Spotify a renvoyé une réponse non valide."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Spotify 返回了无效响应。"
++          }
+         }
+       }
+     },
+@@ -101511,6 +104657,12 @@
+             "state" : "translated",
+             "value" : "La demande de jeton Spotify a échoué (HTTP %lld)."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Spotify 令牌请求失败，HTTP %lld。"
++          }
+         }
+       }
+     },
+@@ -101521,6 +104673,12 @@
+             "state" : "translated",
+             "value" : "Impossible de décoder le secret TOTP Spotify."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "无法解码 Spotify TOTP 密钥。"
++          }
+         }
+       }
+     },
+@@ -101531,6 +104689,12 @@
+             "state" : "translated",
+             "value" : "Le fichier n'est pas une image valide"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "该文件不是有效的图片"
++          }
+         }
+       }
+     },
+@@ -101541,6 +104705,12 @@
+             "state" : "translated",
+             "value" : "Aujourd'hui"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "今天"
++          }
+         }
+       }
+     },
+@@ -101551,6 +104721,12 @@
+             "state" : "translated",
+             "value" : "Trop de requêtes en peu de temps. Ralentissez un peu."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "短时间内请求过多，请稍后再试。"
++          }
+         }
+       }
+     },
+@@ -101561,6 +104737,12 @@
+             "state" : "translated",
+             "value" : "Le destinataire a refusé le transfert"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "传输被接收方拒绝"
++          }
+         }
+       }
+     },
+@@ -101571,6 +104753,12 @@
+             "state" : "translated",
+             "value" : "Impossible de préparer la demande de jeton Spotify."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "无法构建 Spotify 令牌请求。"
++          }
+         }
+       }
+     },
+@@ -101581,6 +104769,12 @@
+             "state" : "translated",
+             "value" : "Mise à jour installée !"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "更新已安装！"
++          }
+         }
+       }
+     },
+@@ -101591,6 +104785,12 @@
+             "state" : "translated",
+             "value" : "Virtuel"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "虚拟"
++          }
+         }
+       }
+     },
+@@ -101601,6 +104801,12 @@
+             "state" : "translated",
+             "value" : "WebSocket non connecté"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "WebSocket 未连接"
++          }
+         }
+       }
+     },
+@@ -101611,6 +104817,12 @@
+             "state" : "translated",
+             "value" : "Semaine"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "周"
++          }
+         }
+       }
+     },
+@@ -101621,6 +104833,12 @@
+             "state" : "translated",
+             "value" : "Hebdomadaire"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "每周"
++          }
+         }
+       }
+     },
+@@ -101631,6 +104849,12 @@
+             "state" : "translated",
+             "value" : "Travail"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "工作"
++          }
+         }
+       }
+     },
+@@ -101641,6 +104865,12 @@
+             "state" : "translated",
+             "value" : "Votre app n'est pas autorisée à publier ce contenu."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "你的应用无权发布此内容。"
++          }
+         }
+       }
+     },
+@@ -101651,6 +104881,12 @@
+             "state" : "translated",
+             "value" : "estim. indispo."
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "估算：暂不可用"
++          }
+         }
+       }
+     },
+@@ -101661,6 +104897,12 @@
+             "state" : "translated",
+             "value" : "réinit. dans %lld j %lld h %lld min"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "%lld 天 %lld 小时 %lld 分钟后重置"
++          }
+         }
+       }
+     },
+@@ -101671,6 +104913,12 @@
+             "state" : "translated",
+             "value" : "réinit. dans %lld h %lld min"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "%lld 小时 %lld 分钟后重置"
++          }
+         }
+       }
+     },
+@@ -101681,6 +104929,12 @@
+             "state" : "translated",
+             "value" : "réinit. dans %lld min"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "%lld 分钟后重置"
++          }
+         }
+       }
+     },
+@@ -101691,6 +104945,12 @@
+             "state" : "translated",
+             "value" : "Affiche le presse-papiers dans un menu rattaché à son bouton"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "将剪贴板显示为附加在剪贴板按钮上的下拉菜单"
++          }
+         }
+       }
+     },
+@@ -101701,6 +104961,12 @@
+             "state" : "translated",
+             "value" : "Affiche le presse-papiers dans un panneau flottant près de l'encoche"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "在刘海附近的浮动面板中显示剪贴板"
++          }
+         }
+       }
+     },
+@@ -101711,6 +104977,12 @@
+             "state" : "translated",
+             "value" : "Affiche les éléments copiés dans un onglet de Dynamic Island (fusionné avec Notes s'il est activé)"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "在灵动岛内的独立标签页中显示复制的内容（若启用备忘录则合并）"
++          }
+         }
+       }
+     },
+@@ -101721,6 +104993,12 @@
+             "state" : "translated",
+             "value" : "Affiche les éléments copiés dans un onglet de l'encoche ; faites-les glisser directement vers d'autres apps"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "在刘海内的专用剪贴板标签页中显示复制的内容；可直接将项目拖到其他应用"
++          }
+         }
+       }
+     },
+@@ -101731,9 +105009,32 @@
+             "state" : "translated",
+             "value" : "(Réflexion)"
+           }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "（思考中）"
++          }
++        }
++      }
++    },
++    "Only opens the notch on hover while music is playing." : {
++      "extractionState" : "manual",
++      "localizations" : {
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Only opens the notch on hover while music is playing."
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "仅在音乐播放时，悬停才会打开刘海。"
++          }
+         }
+       }
+     }
+   },
+   "version" : "1.2"
+-}
+\ No newline at end of file
++}
+diff --git a/DynamicIsland/components/Settings/SettingsView.swift b/DynamicIsland/components/Settings/SettingsView.swift
+index b0d352e..570a40b 100644
+--- a/DynamicIsland/components/Settings/SettingsView.swift
++++ b/DynamicIsland/components/Settings/SettingsView.swift
+@@ -1487,6 +1487,9 @@ struct GeneralSettings: View {
+                 Text("Open notch on hover")
+             }
+             .settingsHighlight(id: highlightID("Open notch on hover"))
++            Text("Only opens the notch on hover while music is playing.")
++                .font(.caption)
++                .foregroundStyle(.secondary)
+             Picker("Open to", selection: Binding(
+                 get: { coordinator.selectedOpenDestination },
+                 set: { coordinator.setOpenDestination($0) }
+diff --git a/DynamicIsland/metal/visualizer.metal b/DynamicIsland/metal/visualizer.metal.txt
+similarity index 100%
+rename from DynamicIsland/metal/visualizer.metal
+rename to DynamicIsland/metal/visualizer.metal.txt
+diff --git a/DynamicIsland/zh-Hans.lproj/InfoPlist.strings b/DynamicIsland/zh-Hans.lproj/InfoPlist.strings
+new file mode 100644
+index 0000000..e6752d7
+--- /dev/null
++++ b/DynamicIsland/zh-Hans.lproj/InfoPlist.strings
+@@ -0,0 +1,15 @@
++"CFBundleDisplayName" = "Atoll";
++"NSAppleEventsUsageDescription" = "Atoll 使用 AppleScript 控制 Spotify 和 Apple Music。";
++"NSAppleMusicUsageDescription" = "Atoll 使用 Apple Music 获取动画封面，用于锁屏壁纸。";
++"NSBluetoothAlwaysUsageDescription" = "Atoll 需要蓝牙访问权限，以便在音频设备连接时进行检测并在 HUD 中显示其电量。";
++"NSAudioCaptureUsageDescription" = "Atoll 需要音频捕获权限来显示实时音乐波形并调整各个应用的音量。音频仅实时处理，绝不会被录制或保存。";
++"NSCalendarsFullAccessUsageDescription" = "在刘海内显示日历日程。";
++"NSCalendarsUsageDescription" = "日历模式需要此权限。";
++"NSCameraUsageDescription" = "镜像模式需要使用你的摄像头。";
++"NSDesktopFolderUsageDescription" = "Atoll 需要访问桌面文件夹，以便将屏幕截图保存到桌面。";
++"NSDocumentsFolderUsageDescription" = "Atoll 需要访问文稿文件夹，以保存和读取拖到搁板上的文件。";
++"NSDownloadsFolderUsageDescription" = "Atoll 需要访问下载文件夹，以读取其中的文件。";
++"NSLocationUsageDescription" = "Atoll 使用你的位置来显示准确的锁屏天气。";
++"NSLocationWhenInUseUsageDescription" = "Atoll 使用你的位置来显示准确的锁屏天气。";
++"NSRemindersUsageDescription" = "Atoll 需要提醒事项访问权限来显示你的提醒事项。";
++"NSScreenCaptureUsageDescription" = "Atoll 需要屏幕录制权限，以便为 AI 助手功能捕获屏幕截图。";
